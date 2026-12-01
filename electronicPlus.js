@@ -238,11 +238,26 @@ runEveryTick(function() {
 // ---------------------------------------------------------------
 // HyperTech logic gates (HyperInverter, HyperAnd, HyperOr, ...)
 // Gates are not conductive, so charge never passes through them.
-// Each gate reads its input pixels and, when its result is true,
-// supercharges the network attached to its output pixel.
-//   HyperInverter: input LEFT,          output RIGHT
-//   All other gates: inputs TOP + BOTTOM, output RIGHT
+//
+// Output direction: shift-click rotates the gate (pixel.r). Default is right.
+//   HYPER_DIRS maps pixel.r to a direction (0=right, 1=down, 2=left, 3=up).
+//   That mapping is an assumption, so change HYPER_DIRS if shift-click turns
+//   the gates the wrong way.
+// Inputs: the three sides other than the output. A side only counts as an
+//   input if there is a piece of wire on it (a conductive pixel or a
+//   Super Battery). Sides without wire are ignored.
+//   No wire on any side -> the gate is off.
+// HyperInverter: one input, on the side opposite the output.
 // ---------------------------------------------------------------
+var HYPER_DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+var HYPER_DIR_NAMES = ["right", "down", "left", "up"];
+
+function hyperDirIndex(pixel) {
+    var r = Number(pixel.r);
+    if (!isFinite(r)) return 0;
+    return ((Math.round(r) % 4) + 4) % 4;
+}
+
 function hyperShade(hex, factor) {
     hex = hex.replace("#", "");
     var r = Math.round(parseInt(hex.substring(0, 2), 16) * factor);
@@ -265,12 +280,23 @@ function hyperIsCharged(p) {
         || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
 }
 
+// "A piece of wire": a conductive pixel (or superconducting at its temperature) or a Super Battery
+function hyperIsWire(p) {
+    if (!p) return false;
+    if (p.element === "super_battery") return true;
+    var info = elements[p.element];
+    if (!info) return false;
+    if (info.conduct > 0) return true;
+    return info.superconductAt !== undefined && p.temp <= info.superconductAt;
+}
+
 var hyperLogicTypes = {};
 var hyperLogicPixels = [];
 
-function makeHyperLogic(key, name, hex, inputOffsets, fn, desc) {
+// single = true: one input on the back side (inverter); otherwise up to three inputs
+function makeHyperLogic(key, name, hex, single, fn, desc) {
     hyperLogicTypes[key] = {
-        inputs: inputOffsets,
+        single: single,
         fn: fn,
         onColor: hyperShade(hex, 1),
         offColor: hyperShade(hex, 0.35)
@@ -281,6 +307,10 @@ function makeHyperLogic(key, name, hex, inputOffsets, fn, desc) {
         behavior: behaviors.WALL,
         tick: function(pixel) {
             doDefaults(pixel);
+        },
+        rotatable: true,
+        hoverStat: function(pixel) {
+            return "Out: " + HYPER_DIR_NAMES[hyperDirIndex(pixel)];
         },
         category: "hypertech",
         state: "solid",
@@ -294,29 +324,29 @@ function makeHyperLogic(key, name, hex, inputOffsets, fn, desc) {
     };
 }
 
-var HYPER_TB = [[0, -1], [0, 1]]; // top and bottom inputs
+var HYPER_GATE_NOTE = " Shift-click to set the output direction (default right). Inputs are the other three sides; a side only counts if there is wire on it.";
 
-makeHyperLogic("hyper_inverter", "HyperInverter", "#f59e0b", [[-1, 0]],
+makeHyperLogic("hyper_inverter", "HyperInverter", "#f59e0b", true,
     function(v) { return !v[0]; },
-    "NOT gate. Input on the left, output on the right. Outputs supercharge while the input is uncharged.");
-makeHyperLogic("hyper_and", "HyperAnd", "#22c55e", HYPER_TB,
-    function(v) { return v[0] && v[1]; },
-    "AND gate. Inputs on top and bottom, output on the right.");
-makeHyperLogic("hyper_or", "HyperOr", "#3b82f6", HYPER_TB,
-    function(v) { return v[0] || v[1]; },
-    "OR gate. Inputs on top and bottom, output on the right.");
-makeHyperLogic("hyper_nand", "HyperNand", "#ef4444", HYPER_TB,
-    function(v) { return !(v[0] && v[1]); },
-    "NAND gate. Inputs on top and bottom, output on the right.");
-makeHyperLogic("hyper_nor", "HyperNor", "#a855f7", HYPER_TB,
-    function(v) { return !(v[0] || v[1]); },
-    "NOR gate. Inputs on top and bottom, output on the right.");
-makeHyperLogic("hyper_xor", "HyperXor", "#ec4899", HYPER_TB,
-    function(v) { return v[0] !== v[1]; },
-    "XOR gate. Inputs on top and bottom, output on the right.");
-makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", HYPER_TB,
-    function(v) { return v[0] === v[1]; },
-    "XNOR gate. Inputs on top and bottom, output on the right.");
+    "NOT gate. One input on the side opposite the output. Outputs supercharge while the input is uncharged. Shift-click to set the output direction (default right).");
+makeHyperLogic("hyper_and", "HyperAnd", "#22c55e", false,
+    function(v) { return v.every(Boolean); },
+    "AND gate: on when every connected input is charged." + HYPER_GATE_NOTE);
+makeHyperLogic("hyper_or", "HyperOr", "#3b82f6", false,
+    function(v) { return v.some(Boolean); },
+    "OR gate: on when any connected input is charged." + HYPER_GATE_NOTE);
+makeHyperLogic("hyper_nand", "HyperNand", "#ef4444", false,
+    function(v) { return !v.every(Boolean); },
+    "NAND gate: off only when every connected input is charged." + HYPER_GATE_NOTE);
+makeHyperLogic("hyper_nor", "HyperNor", "#a855f7", false,
+    function(v) { return !v.some(Boolean); },
+    "NOR gate: on only when no connected input is charged." + HYPER_GATE_NOTE);
+makeHyperLogic("hyper_xor", "HyperXor", "#ec4899", false,
+    function(v) { return v.filter(Boolean).length % 2 === 1; },
+    "XOR gate: on when an odd number of connected inputs are charged." + HYPER_GATE_NOTE);
+makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", false,
+    function(v) { return v.filter(Boolean).length % 2 === 0; },
+    "XNOR gate: on when an even number of connected inputs are charged." + HYPER_GATE_NOTE);
 
 // Collect gates while pixels are ticking...
 runPerPixel(function(pixel) {
@@ -331,10 +361,23 @@ runEveryTick(function() {
         var type = hyperLogicTypes[gate.element];
         if (!type) continue;
 
-        var values = type.inputs.map(function(o) {
-            return hyperIsCharged(hyperPixelAt(gate.x + o[0], gate.y + o[1]));
-        });
-        var shouldBeOn = !!type.fn(values);
+        var d = HYPER_DIRS[hyperDirIndex(gate)];
+        var values = [];
+        var shouldBeOn;
+
+        if (type.single) {
+            // Inverter: the input is the side opposite the output; no wire there counts as uncharged
+            values.push(hyperIsCharged(hyperPixelAt(gate.x - d[0], gate.y - d[1])));
+            shouldBeOn = !!type.fn(values);
+        } else {
+            // Back, then the two sides: only sides that have wire count as inputs
+            var sides = [[-d[0], -d[1]], [d[1], -d[0]], [-d[1], d[0]]];
+            for (var s = 0; s < sides.length; s++) {
+                var p = hyperPixelAt(gate.x + sides[s][0], gate.y + sides[s][1]);
+                if (hyperIsWire(p)) values.push(hyperIsCharged(p));
+            }
+            shouldBeOn = values.length > 0 && !!type.fn(values);
+        }
 
         if (gate.hyperOn !== shouldBeOn) {
             gate.hyperOn = shouldBeOn;
@@ -342,7 +385,7 @@ runEveryTick(function() {
         }
 
         if (shouldBeOn) {
-            var output = hyperPixelAt(gate.x + 1, gate.y);
+            var output = hyperPixelAt(gate.x + d[0], gate.y + d[1]);
             if (output) superChargeNetwork([output], {});
         }
     }
