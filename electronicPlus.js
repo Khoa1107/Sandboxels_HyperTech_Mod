@@ -25,7 +25,7 @@ function superChargeNetwork(seeds, visited) {
         if (conductivity === undefined || conductivity <= 0) continue;
 
         // Maintain permanent charge
-        current.charge = 1;
+        current.charge = 0.2;
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
         hyperChargedAt.set(current, pixelTicks);
