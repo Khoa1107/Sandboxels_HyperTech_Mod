@@ -332,6 +332,22 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
         hoverStat: function(pixel) {
             return "Out: " + hyperDirName(hyperDirCoords(pixel));
         },
+        onSelect: function(element) {
+            promptDir("Choose an output direction for this logic gate.", function(r) {
+                if (isNaN(r)) return;
+                currentElementProp = { dir: r };
+            }, elemTitleCase(elements[element].name || element));
+        },
+        
+        hoverStat: function(pixel) {
+            return {
+                undefined: "?",
+                0: "→",
+                1: "↓",
+                2: "←",
+                3: "↑"
+            }[pixel.dir] || "";
+        },
         category: "hypertech",
         state: "solid",
         movable: false,
