@@ -291,11 +291,17 @@ function hyperPixelAt(x, y) {
 
 // A gate input counts as charged if the pixel has a vanilla charge, is a
 // Super Battery, or was supercharged within the last tick
-function hyperIsCharged(p) {
+function hyperIsCharged(p, gateStates) {
     if (!p) return false;
 
+    // HyperReceiver reports its transmitter's signal
     if (p.element === "hyper_receiver") {
         return !!hyperActiveChannels()[hyperChannelKey(p)];
+    }
+
+    // Logic gates report their previous logical state
+    if (hyperLogicTypes[p.element]) {
+        return !!(gateStates && gateStates[p.x + "," + p.y]);
     }
 
     var chargedAt = hyperChargedAt.get(p);
@@ -314,8 +320,23 @@ function hyperIsWire(p) {
     return info.superconductAt !== undefined && p.temp <= info.superconductAt;
 }
 
-function hyperIsLogicInput(p) {
-    return hyperIsWire(p) || (p && p.element === "hyper_receiver");
+function hyperIsLogicInput(p, targetGate) {
+    if (!p) return false;
+
+    // Normal wires and HyperReceivers
+    if (hyperIsWire(p) || p.element === "hyper_receiver") {
+        return true;
+    }
+
+    // Direct connection from another logic gate
+    if (hyperLogicTypes[p.element] && targetGate) {
+        var d = hyperDirCoords(p);
+
+        return p.x + d[0] === targetGate.x
+            && p.y + d[1] === targetGate.y;
+    }
+
+    return false;
 }
 
 var hyperLogicTypes = {};
@@ -338,9 +359,7 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
             hyperSyncDir(pixel);
         },
         rotatable: true,
-        hoverStat: function(pixel) {
-            return "Out: " + hyperDirName(hyperDirCoords(pixel));
-        },
+
         onSelect: function(element) {
             promptDir("Choose an output direction for this logic gate.", function(r) {
                 if (isNaN(r)) return;
@@ -400,9 +419,26 @@ runPerPixel(function(pixel) {
 
 // ...then evaluate them after everything else, so sources have already updated this tick
 runEveryTick(function() {
+
+    // PHASE 1: Snapshot previous gate states
+    var previousGateStates = {};
+
     for (var n = 0; n < hyperLogicPixels.length; n++) {
         var gate = hyperLogicPixels[n];
+
+        if (gate.del || !hyperLogicTypes[gate.element]) continue;
+
+        previousGateStates[gate.x + "," + gate.y] = !!gate.hyperOn;
+    }
+
+    // PHASE 2: Calculate all next states
+    var nextStates = [];
+
+    for (var n = 0; n < hyperLogicPixels.length; n++) {
+        var gate = hyperLogicPixels[n];
+
         if (gate.del) continue;
+
         var type = hyperLogicTypes[gate.element];
         if (!type) continue;
 
@@ -411,29 +447,84 @@ runEveryTick(function() {
         var shouldBeOn;
 
         if (type.single) {
-            // Inverter: the input is the side opposite the output; no wire there counts as uncharged
-            values.push(hyperIsCharged(hyperPixelAt(gate.x - d[0], gate.y - d[1])));
-            shouldBeOn = !!type.fn(values);
-        } else {
-            // Back, then the two sides: only sides that have wire count as inputs
-            var sides = [[-d[0], -d[1]], [d[1], -d[0]], [-d[1], d[0]]];
-            for (var s = 0; s < sides.length; s++) {
-                var p = hyperPixelAt(gate.x + sides[s][0], gate.y + sides[s][1]);
-                if (hyperIsLogicInput(p)) values.push(hyperIsCharged(p));
+            // HyperInverter: input is opposite the output
+            var input = hyperPixelAt(
+                gate.x - d[0],
+                gate.y - d[1]
+            );
+
+            var inputValue = false;
+
+            if (input && hyperLogicTypes[input.element]) {
+                inputValue = hyperIsLogicInput(input, gate)
+                    && hyperIsCharged(input, previousGateStates);
+            } else {
+                inputValue = hyperIsCharged(input, previousGateStates);
             }
+
+            values.push(inputValue);
+            shouldBeOn = !!type.fn(values);
+
+        } else {
+            // Three possible input sides
+            var sides = [
+                [-d[0], -d[1]],
+                [d[1], -d[0]],
+                [-d[1], d[0]]
+            ];
+
+            for (var s = 0; s < sides.length; s++) {
+                var p = hyperPixelAt(
+                    gate.x + sides[s][0],
+                    gate.y + sides[s][1]
+                );
+
+                if (hyperIsLogicInput(p, gate)) {
+                    values.push(
+                        hyperIsCharged(p, previousGateStates)
+                    );
+                }
+            }
+
             shouldBeOn = values.length > 0 && !!type.fn(values);
         }
 
+        nextStates.push({
+            gate: gate,
+            d: d,
+            shouldBeOn: shouldBeOn
+        });
+    }
+
+    // PHASE 3: Apply calculated states and outputs
+    for (var n = 0; n < nextStates.length; n++) {
+        var result = nextStates[n];
+        var gate = result.gate;
+        var d = result.d;
+        var shouldBeOn = result.shouldBeOn;
+
         if (gate.hyperOn !== shouldBeOn) {
             gate.hyperOn = shouldBeOn;
-            gate.color = shouldBeOn ? type.onColor : type.offColor;
+
+            gate.color = shouldBeOn
+                ? hyperLogicTypes[gate.element].onColor
+                : hyperLogicTypes[gate.element].offColor;
         }
 
         if (shouldBeOn) {
-            var output = hyperPixelAt(gate.x + d[0], gate.y + d[1]);
-            if (output) superChargeNetwork([output], {});
+            var output = hyperPixelAt(
+                gate.x + d[0],
+                gate.y + d[1]
+            );
+
+            // Direct gate connections use logical signals.
+            // Other outputs retain normal electrical propagation.
+            if (output && !hyperLogicTypes[output.element]) {
+                superChargeNetwork([output], {});
+            }
         }
     }
+
     hyperLogicPixels.length = 0;
 });
 
@@ -512,9 +603,13 @@ if (hyperTransmitter) {
                             tryMove(r,x2,y2);
                             r.drag = true;
                         }
-                        else tryMove(r,x2,y2);
+                        else {
+                            tryMove(r,x2,y2);
+                        }
+                        
+                        break;
                     }
-                    break;
+                    
                 }
             }
         }
