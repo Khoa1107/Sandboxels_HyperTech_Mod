@@ -62,7 +62,7 @@ function superChargeNetwork(seeds, visited) {
 
 elements.super_battery = {
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
-    name: "Super Battery",
+    name: "SuperBattery",
     behavior: behaviors.WALL,
 
     tick: function(pixel) {
@@ -98,9 +98,9 @@ elements.super_battery = {
 // Shared per-tick record so a big brush doesn't flood the same network repeatedly
 var superShockState = { tick: -1, visited: {} };
 
-elements.supershock = {
+elements.super_shock = {
     color: "#3b82f6",
-    name: "Super Shock",
+    name: "SuperShock",
     tool: function(pixel) {
         if (superShockState.tick !== pixelTicks) {
             superShockState.tick = pixelTicks;
