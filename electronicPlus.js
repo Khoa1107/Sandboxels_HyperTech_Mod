@@ -93,7 +93,7 @@ elements.super_battery = {
     hardness: 0.8,
 
     tempHigh: 1455.5,
-    stateHigh: ["molten_steel", "n_explosion", "acid_gas"],
+    stateHigh: ["molten_steel", "explosion", "acid_gas"],
     breakInto: ["metal_scrap", "acid"],
 
     desc: "Provides continuous electricity to connected conductive networks."
@@ -347,4 +347,111 @@ runEveryTick(function() {
         }
     }
     hyperLogicPixels.length = 0;
+});
+
+// ---------------------------------------------------------------
+// HyperTransmitter and HyperReceiver
+// Copies of Portal In and Portal Out (so they keep their normal portal
+// behavior and the 'channel' property). The transmitter has its own copy of
+// the Portal In tick so that it teleports pixels to HyperReceivers. When a HyperTransmitter receives
+// charge, every HyperReceiver on the same channel acts like a Super Battery.
+// ---------------------------------------------------------------
+var hyperTransmitters = [];
+var hyperChannelCache = { tick: -1, active: {} };
+
+function hyperChannelKey(p) {
+    return String(Number(p.channel) || 0);
+}
+
+// Channels that have a charged HyperTransmitter this tick (computed once per tick)
+function hyperActiveChannels() {
+    if (hyperChannelCache.tick !== pixelTicks) {
+        var active = {};
+        for (var i = 0; i < hyperTransmitters.length; i++) {
+            var tx = hyperTransmitters[i];
+            if (!tx.del && hyperIsCharged(tx)) active[hyperChannelKey(tx)] = true;
+        }
+        hyperChannelCache.tick = pixelTicks;
+        hyperChannelCache.active = active;
+    }
+    return hyperChannelCache.active;
+}
+
+var hyperTransmitter = makeHyperVariant("portal_in", "hyper_transmitter", "HyperTransmitter", "#c026d3", null);
+if (hyperTransmitter) {
+    // Same as the vanilla Portal In tick, except it looks for HyperReceivers
+    // (vanilla matches elements.portal_out.id, so a plain copy would never
+    // link to a HyperReceiver). Separate ticktemp keys keep the caches apart.
+    hyperTransmitter.tick = function(pixel) {
+        let tempkey = pixel.charge ? "hyper_receiver_uncharged" : "hyper_receiver";
+        if (!ticktemp[tempkey]) ticktemp[tempkey] = {};
+        let channel = parseInt(pixel.channel) || 0;
+        if (!ticktemp[tempkey][channel]) {
+            ticktemp[tempkey][channel] = currentPixels.filter((p) => {
+                if (pixel.charge && p.charge) return false;
+                return elements[p.element].id === elements.hyper_receiver.id && (
+                    pixel.charge ||
+                    isEmpty(p.x,p.y+1) || isEmpty(p.x,p.y-1) ||
+                    isEmpty(p.x+1,p.y) || isEmpty(p.x-1,p.y)
+                ) &&
+                    (parseInt(p.channel) || 0) === parseInt(channel)
+            });
+        }
+        if (ticktemp[tempkey][channel].length) {
+            shuffleArray(squareCoordsShuffle);
+            let r;
+            for (var i = 0; i < squareCoordsShuffle.length; i++) {
+                var coord = squareCoordsShuffle[i];
+                var x = pixel.x+coord[0];
+                var y = pixel.y+coord[1];
+                if (!isEmpty(x,y,true) && elements[pixelMap[x][y].element].movable &&
+                    elements.portal_in.ignore.indexOf(pixelMap[x][y].element) === -1) {
+                    r = pixelMap[x][y];
+                    break;
+                }
+            }
+            if (r !== undefined || pixel.charge) {
+                let portal_out = choose(ticktemp[tempkey][channel]);
+                if (portal_out.del) return;
+                if (pixel.charge) {
+                    let index = ticktemp[tempkey][channel].indexOf(portal_out);
+                    ticktemp[tempkey][channel].splice(index,1);
+                }
+                if (r !== undefined) {
+                    shuffleArray(squareCoordsShuffle);
+                    for (var j = 0; j < squareCoordsShuffle.length; j++) {
+                        var coord2 = squareCoordsShuffle[j];
+                        var x2 = portal_out.x+coord2[0];
+                        var y2 = portal_out.y+coord2[1];
+                        if (isEmpty(x2,y2)) {
+                            if (r.drag) {
+                                r.drag = false;
+                                tryMove(r,x2,y2);
+                                r.drag = true;
+                            }
+                            else tryMove(r,x2,y2);
+                        }
+                        break;
+                    }
+                }
+                if (pixel.charge && !portal_out.charge && !portal_out.chargeCD) {
+                    portal_out.charge = pixel.charge;
+                }
+            }
+        }
+        doElectricity(pixel);
+    };
+}
+makeHyperVariant("portal_out", "hyper_receiver", "HyperReceiver", "#6366f1", {
+    isOn: function(p) { return !!hyperActiveChannels()[hyperChannelKey(p)]; },
+    seeds: function(p) { return existingPixelsAt(allNeighborCoords(p)); }
+});
+
+runPerPixel(function(pixel) {
+    if (pixel.element === "hyper_transmitter") hyperTransmitters.push(pixel);
+});
+
+// Registered after the device flood above, so it clears the list once receivers have used it
+runEveryTick(function() {
+    hyperTransmitters.length = 0;
 });
