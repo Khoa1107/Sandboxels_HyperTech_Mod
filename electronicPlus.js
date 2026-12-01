@@ -239,23 +239,42 @@ runEveryTick(function() {
 // HyperTech logic gates (HyperInverter, HyperAnd, HyperOr, ...)
 // Gates are not conductive, so charge never passes through them.
 //
-// Output direction: shift-click rotates the gate (pixel.r). Default is right.
-//   HYPER_DIRS maps pixel.r to a direction (0=right, 1=down, 2=left, 3=up).
-//   That mapping is an assumption, so change HYPER_DIRS if shift-click turns
-//   the gates the wrong way.
+// Output direction: set with shift-click, the same way as the Pusher. The game
+//   puts the rotation in pixel.r; like the Pusher, the gate copies it to
+//   pixel.dir the first time it ticks and then forgets pixel.r. The direction
+//   is turned into coordinates with the game's own directionToCoords().
 // Inputs: the three sides other than the output. A side only counts as an
 //   input if there is a piece of wire on it (a conductive pixel or a
 //   Super Battery). Sides without wire are ignored.
 //   No wire on any side -> the gate is off.
 // HyperInverter: one input, on the side opposite the output.
 // ---------------------------------------------------------------
-var HYPER_DIRS = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-var HYPER_DIR_NAMES = ["right", "down", "left", "up"];
+var HYPER_DIR_FALLBACK = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // only used if directionToCoords is missing
 
-function hyperDirIndex(pixel) {
-    var r = Number(pixel.r);
-    if (!isFinite(r)) return 0;
-    return ((Math.round(r) % 4) + 4) % 4;
+// Same handling as the Pusher: pixel.r -> pixel.dir (kept once set)
+function hyperSyncDir(pixel) {
+    if (pixel.r !== undefined) {
+        if (pixel.dir === undefined) pixel.dir = pixel.r;
+        delete pixel.r;
+    }
+}
+
+function hyperDirCoords(pixel) {
+    var dir = Number(pixel.dir !== undefined ? pixel.dir : pixel.r);
+    if (!isFinite(dir)) dir = 0;
+    if (typeof directionToCoords === "function") {
+        var c = directionToCoords(dir);
+        if (c) return c;
+    }
+    return HYPER_DIR_FALLBACK[((Math.round(dir) % 4) + 4) % 4];
+}
+
+function hyperDirName(c) {
+    if (c[0] === 1 && c[1] === 0) return "right";
+    if (c[0] === -1 && c[1] === 0) return "left";
+    if (c[0] === 0 && c[1] === 1) return "down";
+    if (c[0] === 0 && c[1] === -1) return "up";
+    return "(" + c[0] + "," + c[1] + ")";
 }
 
 function hyperShade(hex, factor) {
@@ -307,10 +326,11 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
         behavior: behaviors.WALL,
         tick: function(pixel) {
             doDefaults(pixel);
+            hyperSyncDir(pixel);
         },
         rotatable: true,
         hoverStat: function(pixel) {
-            return "Out: " + HYPER_DIR_NAMES[hyperDirIndex(pixel)];
+            return "Out: " + hyperDirName(hyperDirCoords(pixel));
         },
         category: "hypertech",
         state: "solid",
@@ -361,7 +381,7 @@ runEveryTick(function() {
         var type = hyperLogicTypes[gate.element];
         if (!type) continue;
 
-        var d = HYPER_DIRS[hyperDirIndex(gate)];
+        var d = hyperDirCoords(gate);
         var values = [];
         var shouldBeOn;
 
