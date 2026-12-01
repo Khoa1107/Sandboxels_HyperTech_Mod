@@ -93,7 +93,7 @@ elements.super_battery = {
     hardness: 0.8,
 
     tempHigh: 1455.5,
-    stateHigh: ["molten_steel", "explosion", "acid_gas"],
+    stateHigh: ["molten_steel", "n_explosion", "acid_gas"],
     breakInto: ["metal_scrap", "acid"],
 
     desc: "Provides continuous electricity to connected conductive networks."
