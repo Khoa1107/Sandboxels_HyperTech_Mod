@@ -2,7 +2,6 @@
 // Continuously recharges every adjacent conductive pixel.
 
 elements.super_battery = {
-    name: "Super Battery",
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
 
     tick: function(pixel) {
