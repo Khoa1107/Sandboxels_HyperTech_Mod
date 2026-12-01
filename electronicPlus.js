@@ -3,22 +3,30 @@ var hyperChargedAt = new WeakMap();
 
 // Charges every conductive pixel connected to the seed pixels.
 // `visited` is optional; pass a shared object to avoid re-flooding the same pixels.
+
 function superChargeNetwork(seeds, visited) {
     visited = visited || {};
     var queue = seeds.slice();
+    var head = 0;
 
-    // Traverse the connected network
-    while (queue.length > 0) {
-        var current = queue.shift();
+    // Traverse the network using an efficient queue
+    while (head < queue.length) {
+        var current = queue[head++];
+
+        if (!current) continue;
+
         var key = current.x + "," + current.y;
 
         if (visited[key]) continue;
         visited[key] = true;
 
         var info = elements[current.element];
+        if (!info) continue;
+
         var conductivity = info.conduct;
 
-        if (current.temp <= info.superconductAt) {
+        if (info.superconductAt !== undefined &&
+            current.temp <= info.superconductAt) {
             conductivity = 1;
         }
 
@@ -39,30 +47,34 @@ function superChargeNetwork(seeds, visited) {
             var nx = current.x + adjacentCoords[j][0];
             var ny = current.y + adjacentCoords[j][1];
 
-            if (isEmpty(nx,ny,true)) continue;
+            if (isEmpty(nx, ny, true)) continue;
 
             var next = pixelMap[nx][ny];
             var nextInfo = elements[next.element];
 
-            if (nextInfo.conduct === undefined) continue;
+            if (!nextInfo) continue;
 
             // Respect electrical connection restrictions
-            if (info.onlyConduct && info.onlyConduct.indexOf(next.element) === -1) continue;
+            if (info.onlyConduct &&
+                info.onlyConduct.indexOf(next.element) === -1) continue;
 
-            if (nextInfo.ignoreConduct && nextInfo.ignoreConduct.indexOf(current.element) !== -1) continue;
+            if (nextInfo.ignoreConduct &&
+                nextInfo.ignoreConduct.indexOf(current.element) !== -1) continue;
 
             var nextConduct = nextInfo.conduct;
 
-            if (next.temp <= nextInfo.superconductAt) {
+            if (nextInfo.superconductAt !== undefined &&
+                next.temp <= nextInfo.superconductAt) {
                 nextConduct = 1;
             }
 
-            if (nextConduct <= 0) continue;
+            if (nextConduct === undefined || nextConduct <= 0) continue;
 
             queue.push(next);
         }
     }
 }
+
 
 elements.super_battery = {
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
@@ -368,14 +380,18 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
         },
         
         hoverStat: function(pixel) {
-            return {
-                undefined: "?",
-                0: "→",
-                1: "↓",
-                2: "←",
-                3: "↑"
-            }[pixel.dir] || "";
+            var d = hyperDirCoords(pixel);
+        
+            var arrows = {
+                "1,0": "→",
+                "0,1": "↓",
+                "-1,0": "←",
+                "0,-1": "↑"
+            };
+        
+            return (arrows[d.join(",")] || "?");
         },
+        
         category: "hypertech",
         state: "solid",
         movable: false,
