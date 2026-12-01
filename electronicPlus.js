@@ -66,7 +66,7 @@ function superChargeNetwork(seeds, visited) {
 
 elements.super_battery = {
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
-    name: "SuperBattery",
+    name: "Super Battery",
     behavior: behaviors.WALL,
 
     tick: function(pixel) {
@@ -86,7 +86,7 @@ elements.super_battery = {
         superChargeNetwork(seeds);
     },
 
-    category: "machines",
+    category: "hypertech",
     state: "solid",
     movable: false,
     density: 4449.5,
@@ -104,7 +104,7 @@ var superShockState = { tick: -1, visited: {} };
 
 elements.supershock = {
     color: "#3b82f6",
-    name: "SuperShock",
+    name: "Super Shock",
     tool: function(pixel) {
         if (superShockState.tick !== pixelTicks) {
             superShockState.tick = pixelTicks;
@@ -112,7 +112,7 @@ elements.supershock = {
         }
         superChargeNetwork([pixel], superShockState.visited);
     },
-    category: "tools",
+    category: "hypertech",
     excludeRandom: true,
     desc: "Use on pixels to charge the entire connected conductive network."
 };
@@ -151,6 +151,7 @@ function makeHyperVariant(baseKey, newKey, displayName, color, type) {
     delete copy.id;           // let the game assign a fresh id
     delete copy.colorObject;  // let the game rebuild it from the new color
     copy.name = displayName;
+    copy.category = "hypertech";
     copy.color = color;
     elements[newKey] = copy;
     hyperTypes[newKey] = type;
@@ -235,74 +236,115 @@ runEveryTick(function() {
 });
 
 // ---------------------------------------------------------------
-// HyperInverter: a NOT gate for charge networks.
-// Input is the pixel on its LEFT, output is the pixel on its RIGHT.
-//   input uncharged -> ON: acts like a Super Battery on the output network
-//   input charged   -> OFF: outputs nothing
-// The inverter itself is not conductive, so charge never passes through it.
+// HyperTech logic gates (HyperInverter, HyperAnd, HyperOr, ...)
+// Gates are not conductive, so charge never passes through them.
+// Each gate reads its input pixels and, when its result is true,
+// supercharges the network attached to its output pixel.
+//   HyperInverter: input LEFT,          output RIGHT
+//   All other gates: inputs TOP + BOTTOM, output RIGHT
 // ---------------------------------------------------------------
-var HYPER_INVERTER_ON_COLOR = "rgb(251,191,36)";
-var HYPER_INVERTER_OFF_COLOR = "rgb(120,53,15)";
-
-elements.hyper_inverter = {
-    color: ["#f59e0b", "#d97706", "#b45309"],
-    name: "HyperInverter",
-    behavior: behaviors.WALL,
-
-    tick: function(pixel) {
-        doDefaults(pixel);
-    },
-
-    category: "machines",
-    state: "solid",
-    movable: false,
-    density: 4449.5,
-    hardness: 0.8,
-
-    tempHigh: 1455.5,
-    stateHigh: ["molten_steel", "explosion", "acid_gas"],
-    breakInto: ["metal_scrap", "acid"],
-
-    desc: "NOT gate for charge networks. Input on the left, output on the right. Outputs supercharge while the input is uncharged."
-};
+function hyperShade(hex, factor) {
+    hex = hex.replace("#", "");
+    var r = Math.round(parseInt(hex.substring(0, 2), 16) * factor);
+    var g = Math.round(parseInt(hex.substring(2, 4), 16) * factor);
+    var b = Math.round(parseInt(hex.substring(4, 6), 16) * factor);
+    return "rgb(" + r + "," + g + "," + b + ")";
+}
 
 function hyperPixelAt(x, y) {
     return (pixelMap[x] && pixelMap[x][y]) || null;
 }
 
-var hyperInverters = [];
+// A gate input counts as charged if the pixel has a vanilla charge, is a
+// Super Battery, or was supercharged within the last tick
+function hyperIsCharged(p) {
+    if (!p) return false;
+    var chargedAt = hyperChargedAt.get(p);
+    return !!p.charge
+        || p.element === "super_battery"
+        || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
+}
 
-// Collect inverters while pixels are ticking...
+var hyperLogicTypes = {};
+var hyperLogicPixels = [];
+
+function makeHyperLogic(key, name, hex, inputOffsets, fn, desc) {
+    hyperLogicTypes[key] = {
+        inputs: inputOffsets,
+        fn: fn,
+        onColor: hyperShade(hex, 1),
+        offColor: hyperShade(hex, 0.35)
+    };
+    elements[key] = {
+        color: hex,
+        name: name,
+        behavior: behaviors.WALL,
+        tick: function(pixel) {
+            doDefaults(pixel);
+        },
+        category: "hypertech",
+        state: "solid",
+        movable: false,
+        density: 4449.5,
+        hardness: 0.8,
+        tempHigh: 1455.5,
+        stateHigh: ["molten_steel", "explosion", "acid_gas"],
+        breakInto: ["metal_scrap", "acid"],
+        desc: desc
+    };
+}
+
+var HYPER_TB = [[0, -1], [0, 1]]; // top and bottom inputs
+
+makeHyperLogic("hyper_inverter", "HyperInverter", "#f59e0b", [[-1, 0]],
+    function(v) { return !v[0]; },
+    "NOT gate. Input on the left, output on the right. Outputs supercharge while the input is uncharged.");
+makeHyperLogic("hyper_and", "HyperAnd", "#22c55e", HYPER_TB,
+    function(v) { return v[0] && v[1]; },
+    "AND gate. Inputs on top and bottom, output on the right.");
+makeHyperLogic("hyper_or", "HyperOr", "#3b82f6", HYPER_TB,
+    function(v) { return v[0] || v[1]; },
+    "OR gate. Inputs on top and bottom, output on the right.");
+makeHyperLogic("hyper_nand", "HyperNand", "#ef4444", HYPER_TB,
+    function(v) { return !(v[0] && v[1]); },
+    "NAND gate. Inputs on top and bottom, output on the right.");
+makeHyperLogic("hyper_nor", "HyperNor", "#a855f7", HYPER_TB,
+    function(v) { return !(v[0] || v[1]); },
+    "NOR gate. Inputs on top and bottom, output on the right.");
+makeHyperLogic("hyper_xor", "HyperXor", "#ec4899", HYPER_TB,
+    function(v) { return v[0] !== v[1]; },
+    "XOR gate. Inputs on top and bottom, output on the right.");
+makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", HYPER_TB,
+    function(v) { return v[0] === v[1]; },
+    "XNOR gate. Inputs on top and bottom, output on the right.");
+
+// Collect gates while pixels are ticking...
 runPerPixel(function(pixel) {
-    if (pixel.element === "hyper_inverter") hyperInverters.push(pixel);
+    if (hyperLogicTypes[pixel.element]) hyperLogicPixels.push(pixel);
 });
 
 // ...then evaluate them after everything else, so sources have already updated this tick
 runEveryTick(function() {
-    for (var n = 0; n < hyperInverters.length; n++) {
-        var inv = hyperInverters[n];
-        if (inv.del) continue;
+    for (var n = 0; n < hyperLogicPixels.length; n++) {
+        var gate = hyperLogicPixels[n];
+        if (gate.del) continue;
+        var type = hyperLogicTypes[gate.element];
+        if (!type) continue;
 
-        var input = hyperPixelAt(inv.x - 1, inv.y);
-        var output = hyperPixelAt(inv.x + 1, inv.y);
+        var values = type.inputs.map(function(o) {
+            return hyperIsCharged(hyperPixelAt(gate.x + o[0], gate.y + o[1]));
+        });
+        var shouldBeOn = !!type.fn(values);
 
-        var inputOn = false;
-        if (input) {
-            var chargedAt = hyperChargedAt.get(input);
-            inputOn = !!input.charge
-                || input.element === "super_battery"
-                || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
+        if (gate.hyperOn !== shouldBeOn) {
+            gate.hyperOn = shouldBeOn;
+            gate.color = shouldBeOn ? type.onColor : type.offColor;
         }
 
-        var shouldBeOn = !inputOn;
-        if (inv.hyperOn !== shouldBeOn) {
-            inv.hyperOn = shouldBeOn;
-            inv.color = shouldBeOn ? HYPER_INVERTER_ON_COLOR : HYPER_INVERTER_OFF_COLOR;
-        }
-
-        if (shouldBeOn && output) {
-            superChargeNetwork([output], {});
+        if (shouldBeOn) {
+            var output = hyperPixelAt(gate.x + 1, gate.y);
+            if (output) superChargeNetwork([output], {});
         }
     }
-    hyperInverters.length = 0;
+    hyperLogicPixels.length = 0;
 });
