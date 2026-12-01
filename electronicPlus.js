@@ -66,7 +66,7 @@ function superChargeNetwork(seeds, visited) {
 
 elements.super_battery = {
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
-    name: "Super Battery",
+    name: "SuperBattery",
     behavior: behaviors.WALL,
 
     tick: function(pixel) {
@@ -93,7 +93,7 @@ elements.super_battery = {
     hardness: 0.8,
 
     tempHigh: 1455.5,
-    stateHigh: ["molten_steel", "explosion", "acid_gas"],
+    stateHigh: ["molten_steel", "n_explosion", "acid_gas"],
     breakInto: ["metal_scrap", "acid"],
 
     desc: "Provides continuous electricity to connected conductive networks."
@@ -104,7 +104,7 @@ var superShockState = { tick: -1, visited: {} };
 
 elements.supershock = {
     color: "#3b82f6",
-    name: "Super Shock",
+    name: "SuperShock",
     tool: function(pixel) {
         if (superShockState.tick !== pixelTicks) {
             superShockState.tick = pixelTicks;
