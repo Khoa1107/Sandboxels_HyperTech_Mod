@@ -1,39 +1,74 @@
-// Remembers which pixels the flood charged, and when (not saved with the pixel)
-var hyperChargedAt = new WeakMap();
+// electronicPlus.js - HyperTech for Sandboxels
+// Super Battery, Super Shock, HyperSensor, HyperPressurePlate, logic gates,
+// HyperTransmitter and HyperReceiver.
+
+// ---------------------------------------------------------------
+// Shared state and helpers
+// ---------------------------------------------------------------
+var HYPER_CHARGE = 0.2;              // charge value the flood applies
+var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged (not saved with the pixel)
+
+var hyperTypes = {};         // flood sources: element key -> { isOn(pixel), seeds(pixel) } (null for the transmitter)
+var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColor, offColor }
+var hyperDevices = [];       // flood sources seen this tick
+var hyperLogicPixels = [];   // logic gates seen this tick
+var hyperTransmitters = [];  // transmitters seen this tick
+
+function hyperPixelAt(x, y) {
+    return (pixelMap[x] && pixelMap[x][y]) || null;
+}
+
+// The existing pixels directly next to p
+function hyperNeighbors(p) {
+    var found = [];
+    for (var i = 0; i < adjacentCoords.length; i++) {
+        var q = hyperPixelAt(p.x + adjacentCoords[i][0], p.y + adjacentCoords[i][1]);
+        if (q) found.push(q);
+    }
+    return found;
+}
+
+// One shared "already flooded" set per tick, so a network is flooded once
+// per tick no matter how many sources feed it
+var hyperFloodState = { tick: -1, visited: new Set() };
+function hyperFloodVisited() {
+    if (hyperFloodState.tick !== pixelTicks) {
+        hyperFloodState.tick = pixelTicks;
+        hyperFloodState.visited = new Set();
+    }
+    return hyperFloodState.visited;
+}
 
 // Charges every conductive pixel connected to the seed pixels.
-// `visited` is optional; pass a shared object to avoid re-flooding the same pixels.
-
+// `visited` is an optional Set of pixel keys (y * 65536 + x) that are skipped.
 function superChargeNetwork(seeds, visited) {
-    visited = visited || {};
-    var queue = seeds.slice();
-    var head = 0;
+    visited = visited || new Set();
+    var queue = [];
 
-    // Traverse the network using an efficient queue
+    for (var s = 0; s < seeds.length; s++) {
+        var seed = seeds[s];
+        if (!seed) continue;
+        var seedKey = seed.y * 65536 + seed.x;
+        if (visited.has(seedKey)) continue;
+        visited.add(seedKey);
+        queue.push(seed);
+    }
+
+    var head = 0;
     while (head < queue.length) {
         var current = queue[head++];
-
-        if (!current) continue;
-
-        var key = current.x + "," + current.y;
-
-        if (visited[key]) continue;
-        visited[key] = true;
 
         var info = elements[current.element];
         if (!info) continue;
 
         var conductivity = info.conduct;
-
-        if (info.superconductAt !== undefined &&
-            current.temp <= info.superconductAt) {
+        if (info.superconductAt !== undefined && current.temp <= info.superconductAt) {
             conductivity = 1;
         }
-
         if (conductivity === undefined || conductivity <= 0) continue;
 
         // Maintain permanent charge
-        current.charge = 0.2;
+        current.charge = HYPER_CHARGE;
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
         hyperChargedAt.set(current, pixelTicks);
@@ -42,40 +77,64 @@ function superChargeNetwork(seeds, visited) {
             current.color = pixelColorPick(current);
         }
 
-        // Add connected conductive neighbors
+        // Add connected conductive neighbors (each pixel is queued at most once)
         for (var j = 0; j < adjacentCoords.length; j++) {
             var nx = current.x + adjacentCoords[j][0];
             var ny = current.y + adjacentCoords[j][1];
 
-            if (isEmpty(nx, ny, true)) continue;
+            var next = hyperPixelAt(nx, ny);
+            if (!next) continue;
 
-            var next = pixelMap[nx][ny];
+            var nextKey = ny * 65536 + nx;
+            if (visited.has(nextKey)) continue;
+
             var nextInfo = elements[next.element];
-
             if (!nextInfo) continue;
 
             // Respect electrical connection restrictions
-            if (info.onlyConduct &&
-                info.onlyConduct.indexOf(next.element) === -1) continue;
-
-            if (nextInfo.ignoreConduct &&
-                nextInfo.ignoreConduct.indexOf(current.element) !== -1) continue;
+            if (info.onlyConduct && info.onlyConduct.indexOf(next.element) === -1) continue;
+            if (nextInfo.ignoreConduct && nextInfo.ignoreConduct.indexOf(current.element) !== -1) continue;
 
             var nextConduct = nextInfo.conduct;
-
-            if (nextInfo.superconductAt !== undefined &&
-                next.temp <= nextInfo.superconductAt) {
+            if (nextInfo.superconductAt !== undefined && next.temp <= nextInfo.superconductAt) {
                 nextConduct = 1;
             }
-
             if (nextConduct === undefined || nextConduct <= 0) continue;
 
+            visited.add(nextKey);
             queue.push(next);
         }
     }
 }
 
+// One collector for every HyperTech element (instead of one callback per kind)
+runPerPixel(function(pixel) {
+    var key = pixel.element;
+    if (hyperTypes[key]) hyperDevices.push(pixel);
+    else if (hyperLogicTypes[key]) hyperLogicPixels.push(pixel);
+    else if (key === "hyper_transmitter") hyperTransmitters.push(pixel);
+});
 
+// After every pixel has ticked, flood from each active source. This is
+// registered first so the gates below see this tick's results.
+runEveryTick(function() {
+    var visited = hyperFloodVisited();
+    for (var d = 0; d < hyperDevices.length; d++) {
+        var dev = hyperDevices[d];
+        if (dev.del) continue;
+        var type = hyperTypes[dev.element];
+        if (!type || !type.isOn(dev)) continue;
+
+        // Never charge the source itself, only the network around it
+        visited.add(dev.y * 65536 + dev.x);
+        superChargeNetwork(type.seeds(dev), visited);
+    }
+    hyperDevices.length = 0;
+});
+
+// ---------------------------------------------------------------
+// SuperBattery and SuperShock
+// ---------------------------------------------------------------
 elements.super_battery = {
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
     name: "SuperBattery",
@@ -83,19 +142,6 @@ elements.super_battery = {
 
     tick: function(pixel) {
         doDefaults(pixel);
-
-        // Start with adjacent pixels; the flood skips non-conductive ones
-        var seeds = [];
-        for (var i = 0; i < adjacentCoords.length; i++) {
-            var x = pixel.x + adjacentCoords[i][0];
-            var y = pixel.y + adjacentCoords[i][1];
-
-            if (isEmpty(x,y,true)) continue;
-
-            seeds.push(pixelMap[x][y]);
-        }
-
-        superChargeNetwork(seeds);
     },
 
     category: "hypertech",
@@ -111,8 +157,14 @@ elements.super_battery = {
     desc: "Provides continuous electricity to connected conductive networks."
 };
 
+// The battery floods its neighbors every tick (see the shared flood above)
+hyperTypes.super_battery = {
+    isOn: function() { return true; },
+    seeds: hyperNeighbors
+};
+
 // Shared per-tick record so a big brush doesn't flood the same network repeatedly
-var superShockState = { tick: -1, visited: {} };
+var superShockState = { tick: -1, visited: new Set() };
 
 elements.supershock = {
     color: "#3b82f6",
@@ -120,7 +172,7 @@ elements.supershock = {
     tool: function(pixel) {
         if (superShockState.tick !== pixelTicks) {
             superShockState.tick = pixelTicks;
-            superShockState.visited = {};
+            superShockState.visited = new Set();
         }
         superChargeNetwork([pixel], superShockState.visited);
     },
@@ -135,24 +187,6 @@ elements.supershock = {
 // triggered, the whole connected network is charged the way a
 // Super Battery does it.
 // ---------------------------------------------------------------
-var hyperDevices = [];
-var hyperTypes = {}; // element key -> { isOn(pixel), seeds(pixel) }
-
-function existingPixelsAt(coords) {
-    var found = [];
-    for (var i = 0; i < coords.length; i++) {
-        var x = coords[i][0];
-        var y = coords[i][1];
-        if (isEmpty(x,y,true)) continue;
-        found.push(pixelMap[x][y]);
-    }
-    return found;
-}
-
-function allNeighborCoords(p) {
-    return adjacentCoords.map(function(c) { return [p.x + c[0], p.y + c[1]]; });
-}
-
 function makeHyperVariant(baseKey, newKey, displayName, color, type) {
     var base = elements[baseKey];
     if (!base) {
@@ -171,10 +205,10 @@ function makeHyperVariant(baseKey, newKey, displayName, color, type) {
 }
 
 // HyperSensor: same detection logic as the vanilla sensor, but instead of
-// charging itself it flags pixel.hyperOn, and the flood below does the output.
+// charging itself it flags pixel.hyperOn, and the shared flood does the output.
 var hyperSensor = makeHyperVariant("sensor", "hyper_sensor", "HyperSensor", "#38bdf8", {
     isOn: function(p) { return !!p.hyperOn; },
-    seeds: function(p) { return existingPixelsAt(allNeighborCoords(p)); }
+    seeds: hyperNeighbors
 });
 if (hyperSensor) {
     hyperSensor.tick = function(pixel) {
@@ -189,7 +223,8 @@ if (hyperSensor) {
                 if (pixel.sense && sensed.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.element) === -1
                     && (!sensed.con || (sensed.con.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.con.element) === -1))) continue;
                 if (sensed.element === "pulse" && Math.floor(pixel.temp) !== Math.floor(sensed.temp)) continue;
-                var chargedByUs = hyperChargedAt.has(sensed) && pixelTicks - hyperChargedAt.get(sensed) <= 2;
+                var chargedAt = hyperChargedAt.get(sensed);
+                var chargedByUs = chargedAt !== undefined && pixelTicks - chargedAt <= 2;
                 if (((!sensed.charge && !sensed.chargeCD) || chargedByUs) && (sensed.con || ((elements[sensed.element].movable || pixel.sense || sensed.element === "pulse") && ignoreList.indexOf(sensed.element) === -1))) {
                     on = true;
                     break;
@@ -207,7 +242,14 @@ if (hyperSensor) {
 var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "HyperPressurePlate", "#0ea5e9", {
     isOn: function(p) { return !!p.on; },
     seeds: function(p) {
-        return existingPixelsAt([[p.x, p.y+1], [p.x+1, p.y], [p.x-1, p.y]]);
+        var found = [];
+        var below = hyperPixelAt(p.x, p.y + 1);
+        var right = hyperPixelAt(p.x + 1, p.y);
+        var left = hyperPixelAt(p.x - 1, p.y);
+        if (below) found.push(below);
+        if (right) found.push(right);
+        if (left) found.push(left);
+        return found;
     }
 });
 if (hyperPlate) {
@@ -227,41 +269,23 @@ if (hyperPlate) {
     };
 }
 
-// Collect the hyper devices while pixels are ticking...
-runPerPixel(function(pixel) {
-    if (hyperTypes[pixel.element]) hyperDevices.push(pixel);
-});
-
-// ...then, after every pixel has ticked, flood from the ones that are triggered
-runEveryTick(function() {
-    var visited = {};
-    for (var d = 0; d < hyperDevices.length; d++) {
-        var dev = hyperDevices[d];
-        var type = hyperTypes[dev.element];
-        if (dev.del || !type || !type.isOn(dev)) continue;
-
-        // Never charge the device itself, only the network around it
-        visited[dev.x + "," + dev.y] = true;
-        superChargeNetwork(type.seeds(dev), visited);
-    }
-    hyperDevices.length = 0;
-});
-
 // ---------------------------------------------------------------
 // HyperTech logic gates (HyperInverter, HyperAnd, HyperOr, ...)
 // Gates are not conductive, so charge never passes through them.
 //
-// Output direction: set with shift-click, the same way as the Pusher. The game
-//   puts the rotation in pixel.r; like the Pusher, the gate copies it to
-//   pixel.dir the first time it ticks and then forgets pixel.r. The direction
-//   is turned into coordinates with the game's own directionToCoords().
+// Output direction: chosen with the direction prompt when selecting the gate
+//   (pixel.dir). Like the Pusher, a gate also copies pixel.r into pixel.dir
+//   the first time it ticks. Directions are turned into coordinates with the
+//   game's own directionToCoords().
 // Inputs: the three sides other than the output. A side only counts as an
-//   input if there is a piece of wire on it (a conductive pixel or a
-//   Super Battery). Sides without wire are ignored.
-//   No wire on any side -> the gate is off.
+//   input if there is a piece of wire (a conductive pixel), a HyperTech
+//   source, or a gate pointing at this gate on it. Other sides are ignored.
+//   No input on any side -> the gate is off.
 // HyperInverter: one input, on the side opposite the output.
+// Gates pointing straight at each other pass a logical signal (one tick per gate).
 // ---------------------------------------------------------------
 var HYPER_DIR_FALLBACK = [[1, 0], [0, 1], [-1, 0], [0, -1]]; // only used if directionToCoords is missing
+var HYPER_ARROWS = { "1,0": "\u2192", "0,1": "\u2193", "-1,0": "\u2190", "0,-1": "\u2191" };
 
 // Same handling as the Pusher: pixel.r -> pixel.dir (kept once set)
 function hyperSyncDir(pixel) {
@@ -281,14 +305,6 @@ function hyperDirCoords(pixel) {
     return HYPER_DIR_FALLBACK[((Math.round(dir) % 4) + 4) % 4];
 }
 
-function hyperDirName(c) {
-    if (c[0] === 1 && c[1] === 0) return "right";
-    if (c[0] === -1 && c[1] === 0) return "left";
-    if (c[0] === 0 && c[1] === 1) return "down";
-    if (c[0] === 0 && c[1] === -1) return "up";
-    return "(" + c[0] + "," + c[1] + ")";
-}
-
 function hyperShade(hex, factor) {
     hex = hex.replace("#", "");
     var r = Math.round(parseInt(hex.substring(0, 2), 16) * factor);
@@ -297,62 +313,38 @@ function hyperShade(hex, factor) {
     return "rgb(" + r + "," + g + "," + b + ")";
 }
 
-function hyperPixelAt(x, y) {
-    return (pixelMap[x] && pixelMap[x][y]) || null;
-}
-
-// A gate input counts as charged if the pixel has a vanilla charge, is a
-// Super Battery, or was supercharged within the last tick
-function hyperIsCharged(p, gateStates) {
+// Is this pixel "charged" as seen by a gate?
+//  - HyperTech sources report their own state (battery: always on, receiver: its channel, ...)
+//  - gates report the state they had before this update
+//  - anything else: vanilla charge, or supercharged within the last tick
+function hyperIsCharged(p) {
     if (!p) return false;
-
-    // HyperReceiver reports its transmitter's signal
-    if (p.element === "hyper_receiver") {
-        return !!hyperActiveChannels()[hyperChannelKey(p)];
-    }
-
-    // Logic gates report their previous logical state
-    if (hyperLogicTypes[p.element]) {
-        return !!(gateStates && gateStates[p.x + "," + p.y]);
-    }
-
+    var source = hyperTypes[p.element];
+    if (source) return !!source.isOn(p);
+    if (hyperLogicTypes[p.element]) return !!p.hyperOn;
     var chargedAt = hyperChargedAt.get(p);
-    return !!p.charge
-        || p.element === "super_battery"
-        || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
+    return !!p.charge || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
 }
 
-// "A piece of wire": a conductive pixel (or superconducting at its temperature) or a Super Battery
+// "A piece of wire": a conductive pixel (or superconducting at its temperature)
 function hyperIsWire(p) {
-    if (!p) return false;
-    if (p.element === "super_battery") return true;
     var info = elements[p.element];
     if (!info) return false;
     if (info.conduct > 0) return true;
     return info.superconductAt !== undefined && p.temp <= info.superconductAt;
 }
 
-function hyperIsLogicInput(p, targetGate) {
+// Does this neighbor count as an input for `gate`?
+function hyperIsLogicInput(p, gate) {
     if (!p) return false;
-
-    // Normal wires and HyperReceivers
-    if (hyperIsWire(p) || p.element === "hyper_receiver") {
-        return true;
-    }
-
-    // Direct connection from another logic gate
-    if (hyperLogicTypes[p.element] && targetGate) {
+    if (hyperTypes[p.element]) return true;   // battery, sensor, plate, receiver
+    if (hyperLogicTypes[p.element]) {
+        // another gate counts only if it points straight at this one
         var d = hyperDirCoords(p);
-
-        return p.x + d[0] === targetGate.x
-            && p.y + d[1] === targetGate.y;
+        return p.x + d[0] === gate.x && p.y + d[1] === gate.y;
     }
-
-    return false;
+    return hyperIsWire(p);
 }
-
-var hyperLogicTypes = {};
-var hyperLogicPixels = [];
 
 // single = true: one input on the back side (inverter); otherwise up to three inputs
 function makeHyperLogic(key, name, hex, single, fn, desc) {
@@ -373,25 +365,19 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
         rotatable: true,
 
         onSelect: function(element) {
+            if (typeof promptDir !== "function") return;
+            var title = elements[element].name || element;
+            if (typeof elemTitleCase === "function") title = elemTitleCase(title);
             promptDir("Choose an output direction for this logic gate.", function(r) {
                 if (isNaN(r)) return;
                 currentElementProp = { dir: r };
-            }, elemTitleCase(elements[element].name || element));
+            }, title);
         },
-        
+
         hoverStat: function(pixel) {
-            var d = hyperDirCoords(pixel);
-        
-            var arrows = {
-                "1,0": "→",
-                "0,1": "↓",
-                "-1,0": "←",
-                "0,-1": "↑"
-            };
-        
-            return (arrows[d.join(",")] || "?");
+            return HYPER_ARROWS[hyperDirCoords(pixel).join(",")] || "?";
         },
-        
+
         category: "hypertech",
         state: "solid",
         movable: false,
@@ -404,11 +390,11 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
     };
 }
 
-var HYPER_GATE_NOTE = " Shift-click to set the output direction (default right). Inputs are the other three sides; a side only counts if there is wire on it.";
+var HYPER_GATE_NOTE = " Choose the output direction in the direction prompt. Inputs are the other three sides; a side only counts if it has wire, a HyperTech part, or a gate pointing at it.";
 
 makeHyperLogic("hyper_inverter", "HyperInverter", "#f59e0b", true,
     function(v) { return !v[0]; },
-    "NOT gate. One input on the side opposite the output. Outputs supercharge while the input is uncharged. Shift-click to set the output direction (default right).");
+    "NOT gate. One input on the side opposite the output. Outputs supercharge while the input is uncharged. Choose the output direction in the direction prompt.");
 makeHyperLogic("hyper_and", "HyperAnd", "#22c55e", false,
     function(v) { return v.every(Boolean); },
     "AND gate: on when every connected input is charged." + HYPER_GATE_NOTE);
@@ -428,119 +414,72 @@ makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", false,
     function(v) { return v.filter(Boolean).length % 2 === 0; },
     "XNOR gate: on when an even number of connected inputs are charged." + HYPER_GATE_NOTE);
 
-// Collect gates while pixels are ticking...
-runPerPixel(function(pixel) {
-    if (hyperLogicTypes[pixel.element]) hyperLogicPixels.push(pixel);
-});
-
-// ...then evaluate them after everything else, so sources have already updated this tick
+// Evaluate gates after the sources have flooded this tick
 runEveryTick(function() {
+    var count = hyperLogicPixels.length;
+    if (count > 0) {
+        var nextOn = new Array(count);   // true / false, or null for a gate to skip
+        var nextDir = new Array(count);
 
-    // PHASE 1: Snapshot previous gate states
-    var previousGateStates = {};
+        // Phase 1: work out every gate's next state from the CURRENT states,
+        // so gate order doesn't matter
+        for (var n = 0; n < count; n++) {
+            var gate = hyperLogicPixels[n];
+            var type = gate.del ? null : hyperLogicTypes[gate.element];
+            if (!type) { nextOn[n] = null; continue; }
 
-    for (var n = 0; n < hyperLogicPixels.length; n++) {
-        var gate = hyperLogicPixels[n];
+            var d = hyperDirCoords(gate);
+            nextDir[n] = d;
+            var shouldBeOn;
 
-        if (gate.del || !hyperLogicTypes[gate.element]) continue;
+            var back = hyperPixelAt(gate.x - d[0], gate.y - d[1]);
 
-        previousGateStates[gate.x + "," + gate.y] = !!gate.hyperOn;
-    }
-
-    // PHASE 2: Calculate all next states
-    var nextStates = [];
-
-    for (var n = 0; n < hyperLogicPixels.length; n++) {
-        var gate = hyperLogicPixels[n];
-
-        if (gate.del) continue;
-
-        var type = hyperLogicTypes[gate.element];
-        if (!type) continue;
-
-        var d = hyperDirCoords(gate);
-        var values = [];
-        var shouldBeOn;
-
-        if (type.single) {
-            // HyperInverter: input is opposite the output
-            var input = hyperPixelAt(
-                gate.x - d[0],
-                gate.y - d[1]
-            );
-
-            var inputValue = false;
-
-            if (input && hyperLogicTypes[input.element]) {
-                inputValue = hyperIsLogicInput(input, gate)
-                    && hyperIsCharged(input, previousGateStates);
+            if (type.single) {
+                // Inverter: the only input is opposite the output
+                var inValue;
+                if (back && hyperLogicTypes[back.element]) {
+                    inValue = hyperIsLogicInput(back, gate) && hyperIsCharged(back);
+                } else {
+                    inValue = hyperIsCharged(back);
+                }
+                shouldBeOn = !!type.fn([inValue]);
             } else {
-                inputValue = hyperIsCharged(input, previousGateStates);
+                // Back side, then the two sides: only sides with an input count
+                var values = [];
+                var sideA = hyperPixelAt(gate.x + d[1], gate.y - d[0]);
+                var sideB = hyperPixelAt(gate.x - d[1], gate.y + d[0]);
+                if (hyperIsLogicInput(back, gate)) values.push(hyperIsCharged(back));
+                if (hyperIsLogicInput(sideA, gate)) values.push(hyperIsCharged(sideA));
+                if (hyperIsLogicInput(sideB, gate)) values.push(hyperIsCharged(sideB));
+                shouldBeOn = values.length > 0 && !!type.fn(values);
+            }
+            nextOn[n] = shouldBeOn;
+        }
+
+        // Phase 2: apply the new states and drive the outputs
+        var visited = hyperFloodVisited();
+        for (var m = 0; m < count; m++) {
+            if (nextOn[m] === null) continue;
+            var g = hyperLogicPixels[m];
+            var on = nextOn[m];
+
+            if (g.hyperOn !== on) {
+                g.hyperOn = on;
+                var t = hyperLogicTypes[g.element];
+                g.color = on ? t.onColor : t.offColor;
             }
 
-            values.push(inputValue);
-            shouldBeOn = !!type.fn(values);
-
-        } else {
-            // Three possible input sides
-            var sides = [
-                [-d[0], -d[1]],
-                [d[1], -d[0]],
-                [-d[1], d[0]]
-            ];
-
-            for (var s = 0; s < sides.length; s++) {
-                var p = hyperPixelAt(
-                    gate.x + sides[s][0],
-                    gate.y + sides[s][1]
-                );
-
-                if (hyperIsLogicInput(p, gate)) {
-                    values.push(
-                        hyperIsCharged(p, previousGateStates)
-                    );
+            if (on) {
+                var dd = nextDir[m];
+                var output = hyperPixelAt(g.x + dd[0], g.y + dd[1]);
+                // A gate on the output side reads this gate's state directly;
+                // anything else gets the normal supercharge flood
+                if (output && !hyperLogicTypes[output.element]) {
+                    superChargeNetwork([output], visited);
                 }
             }
-
-            shouldBeOn = values.length > 0 && !!type.fn(values);
-        }
-
-        nextStates.push({
-            gate: gate,
-            d: d,
-            shouldBeOn: shouldBeOn
-        });
-    }
-
-    // PHASE 3: Apply calculated states and outputs
-    for (var n = 0; n < nextStates.length; n++) {
-        var result = nextStates[n];
-        var gate = result.gate;
-        var d = result.d;
-        var shouldBeOn = result.shouldBeOn;
-
-        if (gate.hyperOn !== shouldBeOn) {
-            gate.hyperOn = shouldBeOn;
-
-            gate.color = shouldBeOn
-                ? hyperLogicTypes[gate.element].onColor
-                : hyperLogicTypes[gate.element].offColor;
-        }
-
-        if (shouldBeOn) {
-            var output = hyperPixelAt(
-                gate.x + d[0],
-                gate.y + d[1]
-            );
-
-            // Direct gate connections use logical signals.
-            // Other outputs retain normal electrical propagation.
-            if (output && !hyperLogicTypes[output.element]) {
-                superChargeNetwork([output], {});
-            }
         }
     }
-
     hyperLogicPixels.length = 0;
 });
 
@@ -548,10 +487,10 @@ runEveryTick(function() {
 // HyperTransmitter and HyperReceiver
 // Copies of Portal In and Portal Out (so they keep their normal portal
 // behavior and the 'channel' property). The transmitter has its own copy of
-// the Portal In tick so that it teleports pixels to HyperReceivers. When a HyperTransmitter receives
-// charge, every HyperReceiver on the same channel acts like a Super Battery.
+// the Portal In tick so that it teleports pixels to HyperReceivers. When a
+// HyperTransmitter receives charge, every HyperReceiver on the same channel
+// acts like a Super Battery.
 // ---------------------------------------------------------------
-var hyperTransmitters = [];
 var hyperChannelCache = { tick: -1, active: {} };
 
 function hyperChannelKey(p) {
@@ -622,10 +561,8 @@ if (hyperTransmitter) {
                         else {
                             tryMove(r,x2,y2);
                         }
-                        
                         break;
                     }
-                    
                 }
             }
         }
@@ -635,7 +572,7 @@ if (hyperTransmitter) {
 
 var hyperReceiver = makeHyperVariant("portal_out", "hyper_receiver", "HyperReceiver", "#6366f1", {
     isOn: function(p) { return !!hyperActiveChannels()[hyperChannelKey(p)]; },
-    seeds: function(p) { return existingPixelsAt(allNeighborCoords(p)); }
+    seeds: hyperNeighbors
 });
 if (hyperReceiver) {
     delete hyperReceiver.conduct; // not conductive: charge can't pass through or into it
@@ -644,11 +581,7 @@ if (hyperReceiver) {
     };
 }
 
-runPerPixel(function(pixel) {
-    if (pixel.element === "hyper_transmitter") hyperTransmitters.push(pixel);
-});
-
-// Registered after the device flood above, so it clears the list once receivers have used it
+// Registered last, so it clears the list after the receivers and gates have used it
 runEveryTick(function() {
     hyperTransmitters.length = 0;
 });
