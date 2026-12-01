@@ -112,3 +112,119 @@ elements.supershock = {
     excludeRandom: true,
     desc: "Use on pixels to charge the entire connected conductive network."
 };
+
+// ---------------------------------------------------------------
+// HyperSensor and HyperPressurePlate
+// Copies of the vanilla sensor / pressure plate. While one is
+// triggered, the whole connected network is charged the way a
+// Super Battery does it.
+// ---------------------------------------------------------------
+var hyperDevices = [];
+var hyperTypes = {}; // element key -> { isOn(pixel), seeds(pixel) }
+
+function existingPixelsAt(coords) {
+    var found = [];
+    for (var i = 0; i < coords.length; i++) {
+        var x = coords[i][0];
+        var y = coords[i][1];
+        if (isEmpty(x,y,true)) continue;
+        found.push(pixelMap[x][y]);
+    }
+    return found;
+}
+
+function allNeighborCoords(p) {
+    return adjacentCoords.map(function(c) { return [p.x + c[0], p.y + c[1]]; });
+}
+
+function makeHyperVariant(baseKey, newKey, displayName, color, type) {
+    var base = elements[baseKey];
+    if (!base) {
+        console.warn("electronicPlus: base element '" + baseKey + "' not found, skipping " + displayName);
+        return null;
+    }
+    var copy = Object.assign({}, base);
+    delete copy.id;           // let the game assign a fresh id
+    delete copy.colorObject;  // let the game rebuild it from the new color
+    copy.name = displayName;
+    copy.color = color;
+    elements[newKey] = copy;
+    hyperTypes[newKey] = type;
+    return copy;
+}
+
+// HyperSensor: same detection logic as the vanilla sensor, but instead of
+// charging itself it flags pixel.hyperOn, and the flood below does the output.
+var hyperSensor = makeHyperVariant("sensor", "hyper_sensor", "HyperSensor", "#38bdf8", {
+    isOn: function(p) { return !!p.hyperOn; },
+    seeds: function(p) { return existingPixelsAt(allNeighborCoords(p)); }
+});
+if (hyperSensor) {
+    hyperSensor.tick = function(pixel) {
+        var on = false;
+        var ignoreList = (elements.sensor && elements.sensor.ignore) || [];
+        for (var i = 0; i < adjacentCoords.length; i++) {
+            var coords = adjacentCoords[i];
+            var x = pixel.x + coords[0];
+            var y = pixel.y + coords[1];
+            if (!isEmpty(x,y,true)) {
+                var sensed = pixelMap[x][y];
+                if (pixel.sense && sensed.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.element) === -1
+                    && (!sensed.con || (sensed.con.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.con.element) === -1))) continue;
+                if (sensed.element === "pulse" && Math.floor(pixel.temp) !== Math.floor(sensed.temp)) continue;
+                if (!sensed.charge && !sensed.chargeCD && (sensed.con || ((elements[sensed.element].movable || pixel.sense || sensed.element === "pulse") && ignoreList.indexOf(sensed.element) === -1))) {
+                    on = true;
+                    break;
+                }
+            }
+        }
+        pixel.hyperOn = on;
+        doDefaults(pixel);
+    };
+}
+
+// HyperPressurePlate: same logic as the vanilla plate (pixel.on is set
+// while something rests on it), minus the single-pixel shocks. Outputs
+// go to the same three sides as vanilla: below, right and left.
+var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "HyperPressurePlate", "#0ea5e9", {
+    isOn: function(p) { return !!p.on; },
+    seeds: function(p) {
+        return existingPixelsAt([[p.x, p.y+1], [p.x+1, p.y], [p.x-1, p.y]]);
+    }
+});
+if (hyperPlate) {
+    hyperPlate.tick = function(pixel) {
+        if (!isEmpty(pixel.x, pixel.y-1, true)) {
+            var above = pixelMap[pixel.x][pixel.y-1];
+            if (pixel.min && elements[above.element].density < pixel.min) {}
+            else if ((above.element !== "pressure_plate" && above.element !== "hyper_pressure_plate") || above.on) {
+                pixel.on = true;
+            }
+        }
+        else if (pixel.on) {
+            pixel.on = false;
+        }
+        tryMove(pixel, pixel.x, pixel.y+1);
+        doDefaults(pixel);
+    };
+}
+
+// Collect the hyper devices while pixels are ticking...
+runPerPixel(function(pixel) {
+    if (hyperTypes[pixel.element]) hyperDevices.push(pixel);
+});
+
+// ...then, after every pixel has ticked, flood from the ones that are triggered
+runEveryTick(function() {
+    var visited = {};
+    for (var d = 0; d < hyperDevices.length; d++) {
+        var dev = hyperDevices[d];
+        var type = hyperTypes[dev.element];
+        if (dev.del || !type || !type.isOn(dev)) continue;
+
+        // Never charge the device itself, only the network around it
+        visited[dev.x + "," + dev.y] = true;
+        superChargeNetwork(type.seeds(dev), visited);
+    }
+    hyperDevices.length = 0;
+});
