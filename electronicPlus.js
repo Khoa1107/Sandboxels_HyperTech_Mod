@@ -1,3 +1,6 @@
+// Remembers which pixels the flood charged, and when (not saved with the pixel)
+var hyperChargedAt = new WeakMap();
+
 // Charges every conductive pixel connected to the seed pixels.
 // `visited` is optional; pass a shared object to avoid re-flooding the same pixels.
 function superChargeNetwork(seeds, visited) {
@@ -25,6 +28,7 @@ function superChargeNetwork(seeds, visited) {
         current.charge = 1;
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
+        hyperChargedAt.set(current, pixelTicks);
 
         if (info.colorOn) {
             current.color = pixelColorPick(current);
@@ -98,7 +102,7 @@ elements.super_battery = {
 // Shared per-tick record so a big brush doesn't flood the same network repeatedly
 var superShockState = { tick: -1, visited: {} };
 
-elements.super_shock = {
+elements.supershock = {
     color: "#3b82f6",
     name: "SuperShock",
     tool: function(pixel) {
@@ -172,7 +176,8 @@ if (hyperSensor) {
                 if (pixel.sense && sensed.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.element) === -1
                     && (!sensed.con || (sensed.con.element !== pixel.sense && pixel.sense.split(",").indexOf(sensed.con.element) === -1))) continue;
                 if (sensed.element === "pulse" && Math.floor(pixel.temp) !== Math.floor(sensed.temp)) continue;
-                if (!sensed.charge && !sensed.chargeCD && (sensed.con || ((elements[sensed.element].movable || pixel.sense || sensed.element === "pulse") && ignoreList.indexOf(sensed.element) === -1))) {
+                var chargedByUs = hyperChargedAt.has(sensed) && pixelTicks - hyperChargedAt.get(sensed) <= 2;
+                if (((!sensed.charge && !sensed.chargeCD) || chargedByUs) && (sensed.con || ((elements[sensed.element].movable || pixel.sense || sensed.element === "pulse") && ignoreList.indexOf(sensed.element) === -1))) {
                     on = true;
                     break;
                 }
@@ -227,4 +232,77 @@ runEveryTick(function() {
         superChargeNetwork(type.seeds(dev), visited);
     }
     hyperDevices.length = 0;
+});
+
+// ---------------------------------------------------------------
+// HyperInverter: a NOT gate for charge networks.
+// Input is the pixel on its LEFT, output is the pixel on its RIGHT.
+//   input uncharged -> ON: acts like a Super Battery on the output network
+//   input charged   -> OFF: outputs nothing
+// The inverter itself is not conductive, so charge never passes through it.
+// ---------------------------------------------------------------
+var HYPER_INVERTER_ON_COLOR = "rgb(251,191,36)";
+var HYPER_INVERTER_OFF_COLOR = "rgb(120,53,15)";
+
+elements.hyper_inverter = {
+    color: ["#f59e0b", "#d97706", "#b45309"],
+    name: "HyperInverter",
+    behavior: behaviors.WALL,
+
+    tick: function(pixel) {
+        doDefaults(pixel);
+    },
+
+    category: "machines",
+    state: "solid",
+    movable: false,
+    density: 4449.5,
+    hardness: 0.8,
+
+    tempHigh: 1455.5,
+    stateHigh: ["molten_steel", "explosion", "acid_gas"],
+    breakInto: ["metal_scrap", "acid"],
+
+    desc: "NOT gate for charge networks. Input on the left, output on the right. Outputs supercharge while the input is uncharged."
+};
+
+function hyperPixelAt(x, y) {
+    return (pixelMap[x] && pixelMap[x][y]) || null;
+}
+
+var hyperInverters = [];
+
+// Collect inverters while pixels are ticking...
+runPerPixel(function(pixel) {
+    if (pixel.element === "hyper_inverter") hyperInverters.push(pixel);
+});
+
+// ...then evaluate them after everything else, so sources have already updated this tick
+runEveryTick(function() {
+    for (var n = 0; n < hyperInverters.length; n++) {
+        var inv = hyperInverters[n];
+        if (inv.del) continue;
+
+        var input = hyperPixelAt(inv.x - 1, inv.y);
+        var output = hyperPixelAt(inv.x + 1, inv.y);
+
+        var inputOn = false;
+        if (input) {
+            var chargedAt = hyperChargedAt.get(input);
+            inputOn = !!input.charge
+                || input.element === "super_battery"
+                || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
+        }
+
+        var shouldBeOn = !inputOn;
+        if (inv.hyperOn !== shouldBeOn) {
+            inv.hyperOn = shouldBeOn;
+            inv.color = shouldBeOn ? HYPER_INVERTER_ON_COLOR : HYPER_INVERTER_OFF_COLOR;
+        }
+
+        if (shouldBeOn && output) {
+            superChargeNetwork([output], {});
+        }
+    }
+    hyperInverters.length = 0;
 });
