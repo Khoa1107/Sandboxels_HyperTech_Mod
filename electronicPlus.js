@@ -1,13 +1,13 @@
-// Super Battery mod for Sandboxels
-// Continuously recharges every adjacent conductive pixel.
+// SUPER BATTERY MOD
 
-elements.super_battery = {
+var superBatteryDefinition = {
+    name: "Super Battery",
     color: ["#22d3ee", "#16a6c5", "#0b7895"],
 
     tick: function(pixel) {
         doDefaults(pixel);
 
-        // Re-energize all conductive neighbors every tick.
+        // Continuously charge adjacent conductive pixels
         for (var i = 0; i < adjacentCoords.length; i++) {
             var coords = adjacentCoords[i];
             var x = pixel.x + coords[0];
@@ -16,17 +16,17 @@ elements.super_battery = {
             if (isEmpty(x, y, true)) continue;
 
             var target = pixelMap[x][y];
-            var targetInfo = elements[target.element];
+            var info = elements[target.element];
 
-            // Only affect conductive elements.
-            if (targetInfo.conduct === undefined || targetInfo.conduct <= 0) continue;
+            if (info.conduct === undefined || info.conduct <= 0) {
+                continue;
+            }
 
-            // Continuously supply electricity.
+            // Force continuous charge
             target.charge = 1;
             delete target.chargeCD;
 
-            // Update powered visual state.
-            if (targetInfo.colorOn) {
+            if (info.colorOn) {
                 target.color = pixelColorPick(target);
             }
         }
@@ -40,5 +40,30 @@ elements.super_battery = {
     tempHigh: 1455.5,
     stateHigh: ["molten_steel", "explosion", "acid_gas"],
     breakInto: ["metal_scrap", "acid"],
-    desc: "Continuously recharges adjacent conductive pixels."
+
+    desc: "Continuously charges adjacent conductive elements."
 };
+
+// Register the element
+elements.super_battery = superBatteryDefinition;
+
+// Ensure its button exists, even if the mod loads late
+function registerSuperBatteryButton() {
+    if (!document.getElementById("elementButton-super_battery")) {
+        addElement("super_battery", superBatteryDefinition);
+    }
+}
+
+if (document.readyState === "complete") {
+    setTimeout(registerSuperBatteryButton, 0);
+}
+else if (typeof runAfterLoad === "function") {
+    runAfterLoad(function() {
+        setTimeout(registerSuperBatteryButton, 0);
+    });
+}
+else {
+    window.addEventListener("load", function() {
+        setTimeout(registerSuperBatteryButton, 0);
+    }, { once: true });
+}
