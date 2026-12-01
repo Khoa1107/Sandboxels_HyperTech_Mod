@@ -293,6 +293,11 @@ function hyperPixelAt(x, y) {
 // Super Battery, or was supercharged within the last tick
 function hyperIsCharged(p) {
     if (!p) return false;
+
+    if (p.element === "hyper_receiver") {
+        return !!hyperActiveChannels()[hyperChannelKey(p)];
+    }
+
     var chargedAt = hyperChargedAt.get(p);
     return !!p.charge
         || p.element === "super_battery"
@@ -307,6 +312,10 @@ function hyperIsWire(p) {
     if (!info) return false;
     if (info.conduct > 0) return true;
     return info.superconductAt !== undefined && p.temp <= info.superconductAt;
+}
+
+function hyperIsLogicInput(p) {
+    return hyperIsWire(p) || (p && p.element === "hyper_receiver");
 }
 
 var hyperLogicTypes = {};
@@ -410,7 +419,7 @@ runEveryTick(function() {
             var sides = [[-d[0], -d[1]], [d[1], -d[0]], [-d[1], d[0]]];
             for (var s = 0; s < sides.length; s++) {
                 var p = hyperPixelAt(gate.x + sides[s][0], gate.y + sides[s][1]);
-                if (hyperIsWire(p)) values.push(hyperIsCharged(p));
+                if (hyperIsLogicInput(p)) values.push(hyperIsCharged(p));
             }
             shouldBeOn = values.length > 0 && !!type.fn(values);
         }
