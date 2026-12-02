@@ -747,11 +747,12 @@ runEveryTick(function() {
 
 // ---------------------------------------------------------------
 // HyperTransmitter and HyperReceiver
-// Copies of Portal In and Portal Out (so they keep their normal portal
-// behavior and the 'channel' property). The transmitter has its own copy of
-// the Portal In tick so that it teleports pixels to HyperReceivers. When a
-// HyperTransmitter receives charge, every HyperReceiver on the same channel
-// acts like a Super Battery.
+// Copies of Portal In and Portal Out (so they keep the 'channel' property and
+// the look), but they do NOT teleport pixels: they only carry electricity.
+// When a HyperTransmitter receives charge, every HyperReceiver on the same
+// channel acts like a Super Battery. The transmitter is conductive (it has
+// to receive charge); the receiver is not (it can't be charged), like the
+// Super Battery.
 // ---------------------------------------------------------------
 var hyperChannelCache = { tick: -1, active: {} };
 
@@ -775,61 +776,12 @@ function hyperActiveChannels() {
 
 var hyperTransmitter = makeHyperVariant("portal_in", "hyper_transmitter", "HyperTransmitter", "#c026d3", null);
 if (hyperTransmitter) {
-    // Same pixel-teleporting logic as the vanilla Portal In tick, except it
-    // looks for HyperReceivers (vanilla matches elements.portal_out.id, so a
-    // plain copy would never link to a HyperReceiver). Receivers can't be
-    // charged, so the vanilla "teleport electricity" hand-off is left out:
-    // charge reaches receivers through the supercharge link instead.
+    // The vanilla Portal In tick teleports pixels; this one only does the
+    // normal electricity handling.
     hyperTransmitter.tick = function(pixel) {
-        let tempkey = "hyper_receiver";
-        if (!ticktemp[tempkey]) ticktemp[tempkey] = {};
-        let channel = parseInt(pixel.channel) || 0;
-        if (!ticktemp[tempkey][channel]) {
-            ticktemp[tempkey][channel] = currentPixels.filter((p) => {
-                return elements[p.element].id === elements.hyper_receiver.id && (
-                    isEmpty(p.x,p.y+1) || isEmpty(p.x,p.y-1) ||
-                    isEmpty(p.x+1,p.y) || isEmpty(p.x-1,p.y)
-                ) &&
-                    (parseInt(p.channel) || 0) === parseInt(channel)
-            });
-        }
-        if (ticktemp[tempkey][channel].length) {
-            shuffleArray(squareCoordsShuffle);
-            let r;
-            for (var i = 0; i < squareCoordsShuffle.length; i++) {
-                var coord = squareCoordsShuffle[i];
-                var x = pixel.x+coord[0];
-                var y = pixel.y+coord[1];
-                if (!isEmpty(x,y,true) && elements[pixelMap[x][y].element].movable &&
-                    elements.portal_in.ignore.indexOf(pixelMap[x][y].element) === -1) {
-                    r = pixelMap[x][y];
-                    break;
-                }
-            }
-            if (r !== undefined) {
-                let portal_out = choose(ticktemp[tempkey][channel]);
-                if (portal_out.del) return;
-                shuffleArray(squareCoordsShuffle);
-                for (var j = 0; j < squareCoordsShuffle.length; j++) {
-                    var coord2 = squareCoordsShuffle[j];
-                    var x2 = portal_out.x+coord2[0];
-                    var y2 = portal_out.y+coord2[1];
-                    if (isEmpty(x2,y2)) {
-                        if (r.drag) {
-                            r.drag = false;
-                            tryMove(r,x2,y2);
-                            r.drag = true;
-                        }
-                        else {
-                            tryMove(r,x2,y2);
-                        }
-                        break;
-                    }
-                }
-            }
-        }
         doElectricity(pixel);
     };
+    hyperTransmitter.desc = "Receives charge. Every HyperReceiver on the same channel then acts like a Super Battery. Does not teleport pixels.";
 }
 
 var hyperReceiver = makeHyperVariant("portal_out", "hyper_receiver", "HyperReceiver", "#6366f1", {
@@ -841,6 +793,7 @@ if (hyperReceiver) {
     hyperReceiver.tick = function(pixel) {
         doDefaults(pixel);
     };
+    hyperReceiver.desc = "Acts like a Super Battery while a HyperTransmitter on the same channel is charged. Cannot be charged. Does not teleport pixels.";
 }
 
 // Registered last, so it clears the list after the receivers and gates have used it
