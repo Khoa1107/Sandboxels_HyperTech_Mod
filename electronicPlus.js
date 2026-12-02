@@ -132,7 +132,12 @@ function superChargeNetwork(seeds, visited) {
         // following paths through cross / L / T sections
         hyperCandidates.length = 0;
         for (var j = 0; j < adjacentCoords.length; j++) {
-            hyperRouteInto(current.x, current.y, adjacentCoords[j][0], adjacentCoords[j][1], hyperCandidates);
+            var jx = adjacentCoords[j][0];
+            var jy = adjacentCoords[j][1];
+            var q = hyperPixelAt(current.x + jx, current.y + jy);
+            if (!q) continue;
+            if (hyperRouters[q.element]) hyperRouteInto(current.x, current.y, jx, jy, hyperCandidates);
+            else hyperCandidates.push(q);   // common case: a plain neighbor
         }
         for (var c = 0; c < hyperCandidates.length; c++) {
             var next = hyperCandidates[c];
@@ -439,10 +444,12 @@ function hyperOnSelectDirection(element) {
     }, title);
 }
 
-// single = true: one input on the back side (inverter); otherwise up to three inputs
-function makeHyperLogic(key, name, hex, single, fn, desc) {
+// single = true: one input on the back side (inverter, delay); otherwise up to three inputs
+// delay = true: the output follows the input one tick later (needs single = true)
+function makeHyperLogic(key, name, hex, single, fn, desc, delay) {
     hyperLogicTypes[key] = {
         single: single,
+        delay: !!delay,
         fn: fn,
         onColor: hyperShade(hex, 1),
         offColor: hyperShade(hex, 0.35)
@@ -480,6 +487,10 @@ var HYPER_GATE_NOTE = " Choose the output direction in the direction prompt. Inp
 makeHyperLogic("hyper_inverter", "HyperInverter", "#f59e0b", true,
     function(v) { return !v[0]; },
     "NOT gate. One input on the side opposite the output. Outputs supercharge while the input is uncharged. Choose the output direction in the direction prompt.");
+makeHyperLogic("hyper_delay", "HyperDelay", "#f97316", true,
+    function(v) { return v[0]; },
+    "Delay gate. One input on the side opposite the output; a charged input makes the output supercharge one tick later. Choose the output direction in the direction prompt.",
+    true);
 makeHyperLogic("hyper_and", "HyperAnd", "#22c55e", false,
     function(v) { return v.every(Boolean); },
     "AND gate: on when every connected input is charged." + HYPER_GATE_NOTE);
@@ -505,6 +516,7 @@ runEveryTick(function() {
     if (count > 0) {
         var nextOn = new Array(count);   // true / false, or null for a gate to skip
         var nextDir = new Array(count);
+        var nextPrev = new Array(count); // delay gates: the input seen this tick
 
         // Phase 1: work out every gate's next state from the CURRENT states,
         // so gate order doesn't matter
@@ -518,8 +530,15 @@ runEveryTick(function() {
             var shouldBeOn;
 
             if (type.single) {
-                // Inverter: the only input is opposite the output
-                shouldBeOn = !!type.fn([hyperReadSide(gate, -d[0], -d[1], true) === 1]);
+                // Inverter / delay: the only input is opposite the output
+                var inValue = hyperReadSide(gate, -d[0], -d[1], true) === 1;
+                if (type.delay) {
+                    // The output this tick is the input seen on the previous tick
+                    shouldBeOn = !!gate.hyperPrev;
+                    nextPrev[n] = inValue;
+                } else {
+                    shouldBeOn = !!type.fn([inValue]);
+                }
             } else {
                 // Back side, then the two sides: only sides with an input count
                 var values = [];
@@ -541,9 +560,11 @@ runEveryTick(function() {
             var g = hyperLogicPixels[m];
             var on = nextOn[m];
 
+            var t = hyperLogicTypes[g.element];
+            if (t.delay) g.hyperPrev = nextPrev[m];
+
             if (g.hyperOn !== on) {
                 g.hyperOn = on;
-                var t = hyperLogicTypes[g.element];
                 g.color = on ? t.onColor : t.offColor;
             }
 
@@ -568,6 +589,7 @@ runEveryTick(function() {
 //   HyperCrossSection  ┼  left <-> right and up <-> down, the two paths never touch
 //   HyperLSection      ┌ ┐ └ ┘  a corner: connects its two open sides
 //   HyperTSection      ┬ ┴ ├ ┤  a junction: connects its three open sides
+//   HyperPathSection   ⇔ ⇕  a straight path: left <-> right or up <-> down only
 // L and T are rotatable like the logic gates (direction prompt on select).
 //   L opens the chosen direction and the side clockwise from it.
 //   T opens the chosen direction and both sides next to it (the stem points
@@ -611,6 +633,15 @@ hyperRouters.hyper_l = {
 };
 hyperRouters.hyper_t = {
     exits: function(pixel, dx, dy) { return hyperOpenExits(hyperTOpens(pixel), dx, dy); }
+};
+
+// A straight path: the chosen direction and the opposite one
+function hyperPathOpens(pixel) {
+    var d = hyperDirCoords(pixel);
+    return [d, [-d[0], -d[1]]];
+}
+hyperRouters.hyper_path = {
+    exits: function(pixel, dx, dy) { return hyperOpenExits(hyperPathOpens(pixel), dx, dy); }
 };
 
 // Box-drawing character for a piece, shown on hover
@@ -671,6 +702,11 @@ makeHyperSection("hyper_t", "HyperTSection", "#d4a373",
     "Wire junction: connects three sides (shown on hover); the fourth side is insulated. Choose the orientation in the direction prompt.",
     true,
     function(pixel) { return hyperSectionGlyph(hyperTOpens(pixel), true); });
+
+makeHyperSection("hyper_path", "HyperPathSection", "#b8c0cc",
+    "Straight wire section: connects only left-right or only up-down, depending on its direction (shown on hover); the other two sides are insulated. Choose the orientation in the direction prompt.",
+    true,
+    function(pixel) { return hyperDirCoords(pixel)[0] !== 0 ? "\u21D4" : "\u21D5"; });   // ⇔ or ⇕
 
 // Relay vanilla charge through the sections, once per tick
 runEveryTick(function() {
