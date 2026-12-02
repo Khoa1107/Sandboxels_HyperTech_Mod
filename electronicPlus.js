@@ -13,33 +13,68 @@ var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColo
 var hyperDevices = [];       // flood sources seen this tick
 var hyperLogicPixels = [];   // logic gates seen this tick
 var hyperTransmitters = [];  // transmitters seen this tick
-var hyperCrosses = [];       // cross sections seen this tick
+var hyperRouterPixels = [];  // cross / L / T sections seen this tick
+var hyperRouters = {};       // routing pieces: element key -> { exits(pixel, dx, dy) }
+var hyperCandidates = [];    // scratch list used by the flood
+var hyperOutScratch = [];    // scratch list used for gate outputs
+var hyperSideScratch = [];   // scratch lists used when a gate reads an input side
+var hyperSideArrivals = [];
 
 function hyperPixelAt(x, y) {
     return (pixelMap[x] && pixelMap[x][y]) || null;
 }
 
-// The first pixel found from (x, y) in direction (dx, dy), going straight
-// through any HyperCrossSection pixels on the way (they act as plain wire
-// crossings). Returns null if there is nothing.
-function hyperStep(x, y, dx, dy) {
-    var nx = x + dx;
-    var ny = y + dy;
-    var q = hyperPixelAt(nx, ny);
-    while (q && q.element === "hyper_cross") {
-        nx += dx;
-        ny += dy;
-        q = hyperPixelAt(nx, ny);
-    }
-    return q;
+function hyperDirIndex(dx, dy) {
+    return dx === 1 ? 0 : (dy === 1 ? 1 : (dx === -1 ? 2 : 3));
 }
 
-// The existing pixels next to p (looking straight through cross sections)
+// Routing pieces (HyperCrossSection, HyperLSection, HyperTSection) are
+// pass-through pixels that send a path on to another side. Starting next to
+// (x, y) and heading in direction (dx, dy), this follows the path through any
+// routing pieces and pushes every ordinary pixel it ends at onto `out`.
+// If `arrivals` is given, the direction of the last step (dx, dy) is pushed
+// to it for each pixel found. A piece entered from a closed side blocks the path.
+function hyperRouteInto(x, y, dx, dy, out, arrivals) {
+    var first = hyperPixelAt(x + dx, y + dy);
+    if (!first) return;
+    if (!hyperRouters[first.element]) {
+        out.push(first);
+        if (arrivals) arrivals.push(dx, dy);
+        return;
+    }
+
+    var seen = new Set();
+    var stack = [first, dx, dy];
+    while (stack.length > 0) {
+        var hdy = stack.pop();
+        var hdx = stack.pop();
+        var router = stack.pop();
+
+        var routeKey = (router.y * 65536 + router.x) * 4 + hyperDirIndex(hdx, hdy);
+        if (seen.has(routeKey)) continue;
+        seen.add(routeKey);
+
+        var exits = hyperRouters[router.element].exits(router, hdx, hdy);
+        for (var e = 0; e < exits.length; e++) {
+            var ex = exits[e][0];
+            var ey = exits[e][1];
+            var q = hyperPixelAt(router.x + ex, router.y + ey);
+            if (!q) continue;
+            if (hyperRouters[q.element]) {
+                stack.push(q, ex, ey);
+            } else {
+                out.push(q);
+                if (arrivals) arrivals.push(ex, ey);
+            }
+        }
+    }
+}
+
+// The existing pixels next to p (following paths through routing pieces)
 function hyperNeighbors(p) {
     var found = [];
     for (var i = 0; i < adjacentCoords.length; i++) {
-        var q = hyperStep(p.x, p.y, adjacentCoords[i][0], adjacentCoords[i][1]);
-        if (q) found.push(q);
+        hyperRouteInto(p.x, p.y, adjacentCoords[i][0], adjacentCoords[i][1], found);
     }
     return found;
 }
@@ -93,13 +128,14 @@ function superChargeNetwork(seeds, visited) {
             current.color = pixelColorPick(current);
         }
 
-        // Add connected conductive neighbors (each pixel is queued at most once)
+        // Add connected conductive neighbors (each pixel is queued at most once),
+        // following paths through cross / L / T sections
+        hyperCandidates.length = 0;
         for (var j = 0; j < adjacentCoords.length; j++) {
-            // Straight through any cross sections: a path entering a cross
-            // leaves on the opposite side, never sideways
-            var next = hyperStep(current.x, current.y, adjacentCoords[j][0], adjacentCoords[j][1]);
-            if (!next) continue;
-
+            hyperRouteInto(current.x, current.y, adjacentCoords[j][0], adjacentCoords[j][1], hyperCandidates);
+        }
+        for (var c = 0; c < hyperCandidates.length; c++) {
+            var next = hyperCandidates[c];
             var nextKey = next.y * 65536 + next.x;
             if (visited.has(nextKey)) continue;
 
@@ -128,7 +164,7 @@ runPerPixel(function(pixel) {
     if (hyperTypes[key]) hyperDevices.push(pixel);
     else if (hyperLogicTypes[key]) hyperLogicPixels.push(pixel);
     else if (key === "hyper_transmitter") hyperTransmitters.push(pixel);
-    else if (key === "hyper_cross") hyperCrosses.push(pixel);
+    else if (hyperRouters[key]) hyperRouterPixels.push(pixel);
 });
 
 // After every pixel has ticked, flood from each active source. This is
@@ -265,12 +301,9 @@ var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "Hyp
     },
     seeds: function(p) {
         var found = [];
-        var below = hyperStep(p.x, p.y, 0, 1);
-        var right = hyperStep(p.x, p.y, 1, 0);
-        var left = hyperStep(p.x, p.y, -1, 0);
-        if (below) found.push(below);
-        if (right) found.push(right);
-        if (left) found.push(left);
+        hyperRouteInto(p.x, p.y, 0, 1, found);    // below
+        hyperRouteInto(p.x, p.y, 1, 0, found);    // right
+        hyperRouteInto(p.x, p.y, -1, 0, found);   // left
         return found;
     }
 });
@@ -356,23 +389,54 @@ function hyperIsWire(p) {
     return info.superconductAt !== undefined && p.temp <= info.superconductAt;
 }
 
-// Does a HyperTech source output to the gate's position? (sources without a
-// `feeds` function, like the battery, output to every side)
-function hyperSourceFeeds(source, gate) {
-    var type = hyperTypes[source.element];
-    return !type.feeds || type.feeds(source, Math.sign(gate.x - source.x), Math.sign(gate.y - source.y));
+// Reads one side of a gate. (dx, dy) points from the gate out through that
+// side; paths through cross / L / T sections are followed.
+// Returns -1 if nothing there counts as an input, 0 if an input is uncharged,
+// 1 if an input is charged (any charged input on that side wins).
+// loose = true (inverter) also lets any other pixel count, by its charge.
+function hyperReadSide(gate, dx, dy, loose) {
+    hyperSideScratch.length = 0;
+    hyperSideArrivals.length = 0;
+    hyperRouteInto(gate.x, gate.y, dx, dy, hyperSideScratch, hyperSideArrivals);
+
+    var state = -1;
+    for (var i = 0; i < hyperSideScratch.length; i++) {
+        var p = hyperSideScratch[i];
+        var ax = hyperSideArrivals[2 * i];   // direction the path was travelling when it reached p
+        var ay = hyperSideArrivals[2 * i + 1];
+        var counts;
+
+        var source = hyperTypes[p.element];
+        if (source) {
+            // a HyperTech source counts if it outputs towards the gate (-ax, -ay is the side it faces)
+            counts = !source.feeds || source.feeds(p, -ax, -ay);
+        } else if (hyperLogicTypes[p.element]) {
+            // another gate counts only if its output points back along the path
+            var pd = hyperDirCoords(p);
+            counts = pd[0] === -ax && pd[1] === -ay;
+        } else {
+            counts = loose || hyperIsWire(p);
+        }
+        if (!counts) continue;
+
+        if (state < 0) state = 0;
+        if (hyperIsCharged(p)) state = 1;
+    }
+    return state;
 }
 
-// Does this neighbor count as an input for `gate`?
-function hyperIsLogicInput(p, gate) {
-    if (!p) return false;
-    if (hyperTypes[p.element]) return hyperSourceFeeds(p, gate);   // battery, sensor, plate, receiver
-    if (hyperLogicTypes[p.element]) {
-        // another gate counts only if it points straight at this one
-        var d = hyperDirCoords(p);
-        return hyperStep(p.x, p.y, d[0], d[1]) === gate;
-    }
-    return hyperIsWire(p);
+// Shared by everything that can be rotated: choose a direction when selecting it
+function hyperOnSelectDirection(element) {
+    if (typeof promptDir !== "function") return;
+    var title = elements[element].name || element;
+    if (typeof elemTitleCase === "function") title = elemTitleCase(title);
+    var text = hyperLogicTypes[element]
+        ? "Choose an output direction for this logic gate."
+        : "Choose an orientation for this piece.";
+    promptDir(text, function(r) {
+        if (isNaN(r)) return;
+        currentElementProp = { dir: r };
+    }, title);
 }
 
 // single = true: one input on the back side (inverter); otherwise up to three inputs
@@ -393,15 +457,7 @@ function makeHyperLogic(key, name, hex, single, fn, desc) {
         },
         rotatable: true,
 
-        onSelect: function(element) {
-            if (typeof promptDir !== "function") return;
-            var title = elements[element].name || element;
-            if (typeof elemTitleCase === "function") title = elemTitleCase(title);
-            promptDir("Choose an output direction for this logic gate.", function(r) {
-                if (isNaN(r)) return;
-                currentElementProp = { dir: r };
-            }, title);
-        },
+        onSelect: hyperOnSelectDirection,
 
         hoverStat: function(pixel) {
             return HYPER_ARROWS[hyperDirCoords(pixel).join(",")] || "?";
@@ -461,27 +517,18 @@ runEveryTick(function() {
             nextDir[n] = d;
             var shouldBeOn;
 
-            var back = hyperStep(gate.x, gate.y, -d[0], -d[1]);
-
             if (type.single) {
                 // Inverter: the only input is opposite the output
-                var inValue;
-                if (back && hyperLogicTypes[back.element]) {
-                    inValue = hyperIsLogicInput(back, gate) && hyperIsCharged(back);
-                } else if (back && hyperTypes[back.element] && !hyperSourceFeeds(back, gate)) {
-                    inValue = false;   // a source that doesn't output to this side
-                } else {
-                    inValue = hyperIsCharged(back);
-                }
-                shouldBeOn = !!type.fn([inValue]);
+                shouldBeOn = !!type.fn([hyperReadSide(gate, -d[0], -d[1], true) === 1]);
             } else {
                 // Back side, then the two sides: only sides with an input count
                 var values = [];
-                var sideA = hyperStep(gate.x, gate.y, d[1], -d[0]);
-                var sideB = hyperStep(gate.x, gate.y, -d[1], d[0]);
-                if (hyperIsLogicInput(back, gate)) values.push(hyperIsCharged(back));
-                if (hyperIsLogicInput(sideA, gate)) values.push(hyperIsCharged(sideA));
-                if (hyperIsLogicInput(sideB, gate)) values.push(hyperIsCharged(sideB));
+                var sideState = hyperReadSide(gate, -d[0], -d[1], false);
+                if (sideState >= 0) values.push(sideState === 1);
+                sideState = hyperReadSide(gate, d[1], -d[0], false);
+                if (sideState >= 0) values.push(sideState === 1);
+                sideState = hyperReadSide(gate, -d[1], d[0], false);
+                if (sideState >= 0) values.push(sideState === 1);
                 shouldBeOn = values.length > 0 && !!type.fn(values);
             }
             nextOn[n] = shouldBeOn;
@@ -502,12 +549,11 @@ runEveryTick(function() {
 
             if (on) {
                 var dd = nextDir[m];
-                var output = hyperStep(g.x, g.y, dd[0], dd[1]);
-                // A gate on the output side reads this gate's state directly;
-                // anything else gets the normal supercharge flood
-                if (output && !hyperLogicTypes[output.element]) {
-                    superChargeNetwork([output], visited);
-                }
+                hyperOutScratch.length = 0;
+                hyperRouteInto(g.x, g.y, dd[0], dd[1], hyperOutScratch);
+                // Gates on the output side read this gate's state directly (they
+                // aren't conductive, so the flood skips them); the rest get flooded
+                if (hyperOutScratch.length > 0) superChargeNetwork(hyperOutScratch, visited);
             }
         }
     }
@@ -515,50 +561,152 @@ runEveryTick(function() {
 });
 
 // ---------------------------------------------------------------
-// HyperCrossSection: a wire crossing. A copy of the vanilla wire that is not
-// conductive on its own; instead charge goes straight through it:
-// left <-> right and up <-> down. The two paths never touch each other.
-//  - Supercharge floods pass straight through (see hyperStep).
-//  - Vanilla charge is relayed across at the end of each tick (one tick of delay).
-// Several cross sections in a row work as one longer crossing.
+// Wire sections: HyperCrossSection, HyperLSection, HyperTSection
+// Copies of the vanilla wire that are not conductive on their own. Instead
+// they route charge from one side to others; sides that aren't open are
+// insulated.
+//   HyperCrossSection  ┼  left <-> right and up <-> down, the two paths never touch
+//   HyperLSection      ┌ ┐ └ ┘  a corner: connects its two open sides
+//   HyperTSection      ┬ ┴ ├ ┤  a junction: connects its three open sides
+// L and T are rotatable like the logic gates (direction prompt on select).
+//   L opens the chosen direction and the side clockwise from it.
+//   T opens the chosen direction and both sides next to it (the stem points
+//   the chosen way; the closed side is opposite).
+// Supercharge floods follow these paths, and so do gate inputs and outputs.
+// Vanilla charge is relayed across at the end of each tick (one tick of delay).
+// Pieces can be chained.
 // ---------------------------------------------------------------
-var hyperCross = makeHyperVariant("wire", "hyper_cross", "HyperCrossSection", "#94a3b8", null);
-if (hyperCross) {
-    delete hyperCross.conduct;   // vanilla electricity must not spread through it sideways
-    hyperCross.tick = function(pixel) {
-        doDefaults(pixel);
-    };
-    hyperCross.desc = "Wire crossing: charge passes straight through (left-right and up-down). The two paths are insulated from each other.";
+function hyperCw(d) { return [-d[1], d[0]]; }    // 90 degrees clockwise on screen
+function hyperCcw(d) { return [d[1], -d[0]]; }   // 90 degrees counter-clockwise
+
+// The open sides of a pixel of the given kind
+function hyperLOpens(pixel) {
+    var d = hyperDirCoords(pixel);
+    return [d, hyperCw(d)];
+}
+function hyperTOpens(pixel) {
+    var d = hyperDirCoords(pixel);
+    return [d, hyperCw(d), hyperCcw(d)];
 }
 
-// Relay vanilla charge across each cross section, per direction
+// Exits for a path travelling in direction (dx, dy) into a piece with these
+// open sides: it must enter through an open side, and leaves through the others
+function hyperOpenExits(opens, dx, dy) {
+    var sx = -dx;
+    var sy = -dy;
+    var entered = false;
+    var exits = [];
+    for (var i = 0; i < opens.length; i++) {
+        if (opens[i][0] === sx && opens[i][1] === sy) entered = true;
+        else exits.push(opens[i]);
+    }
+    return entered ? exits : [];
+}
+
+hyperRouters.hyper_cross = {
+    exits: function(pixel, dx, dy) { return [[dx, dy]]; }   // straight through
+};
+hyperRouters.hyper_l = {
+    exits: function(pixel, dx, dy) { return hyperOpenExits(hyperLOpens(pixel), dx, dy); }
+};
+hyperRouters.hyper_t = {
+    exits: function(pixel, dx, dy) { return hyperOpenExits(hyperTOpens(pixel), dx, dy); }
+};
+
+// Box-drawing character for a piece, shown on hover
+function hyperSectionGlyph(opens, isT) {
+    var up = false, down = false, left = false, right = false;
+    for (var i = 0; i < opens.length; i++) {
+        var o = opens[i];
+        if (o[1] === -1) up = true;
+        else if (o[1] === 1) down = true;
+        else if (o[0] === -1) left = true;
+        else if (o[0] === 1) right = true;
+    }
+    if (isT) {
+        if (!up) return "\u252C";      // ┬
+        if (!down) return "\u2534";    // ┴
+        if (!left) return "\u251C";    // ├
+        return "\u2524";               // ┤
+    }
+    if (right && down) return "\u250C";   // ┌
+    if (left && down) return "\u2510";    // ┐
+    if (right && up) return "\u2514";     // └
+    return "\u2518";                      // ┘
+}
+
+// Makes a wire-section element from the vanilla wire
+function makeHyperSection(key, name, color, desc, rotatable, hover) {
+    var section = makeHyperVariant("wire", key, name, color, null);
+    if (!section) return null;
+    delete section.conduct;   // vanilla electricity must not spread through it
+    section.desc = desc;
+    section.hoverStat = hover;
+    if (rotatable) {
+        section.rotatable = true;
+        section.onSelect = hyperOnSelectDirection;
+        section.tick = function(pixel) {
+            doDefaults(pixel);
+            hyperSyncDir(pixel);
+        };
+    } else {
+        section.tick = function(pixel) {
+            doDefaults(pixel);
+        };
+    }
+    return section;
+}
+
+makeHyperSection("hyper_cross", "HyperCrossSection", "#94a3b8",
+    "Wire crossing: charge passes straight through (left-right and up-down). The two paths are insulated from each other.",
+    false,
+    function() { return "\u253C"; });   // ┼
+
+makeHyperSection("hyper_l", "HyperLSection", "#a3b18a",
+    "Wire corner: connects two adjacent sides (shown on hover); the other two sides are insulated. Choose the orientation in the direction prompt.",
+    true,
+    function(pixel) { return hyperSectionGlyph(hyperLOpens(pixel), false); });
+
+makeHyperSection("hyper_t", "HyperTSection", "#d4a373",
+    "Wire junction: connects three sides (shown on hover); the fourth side is insulated. Choose the orientation in the direction prompt.",
+    true,
+    function(pixel) { return hyperSectionGlyph(hyperTOpens(pixel), true); });
+
+// Relay vanilla charge through the sections, once per tick
 runEveryTick(function() {
-    var count = hyperCrosses.length;
+    var count = hyperRouterPixels.length;
     if (count > 0) {
         var targets = [];
         var amounts = [];
+        var dests = [];
 
-        // Read first, apply after, so a charge can't hop several crossings in one tick
+        // Read first, apply after, so a charge can't hop several sections in one tick
         for (var n = 0; n < count; n++) {
-            var c = hyperCrosses[n];
-            if (c.del) continue;
+            var r = hyperRouterPixels[n];
+            if (r.del) continue;
             for (var i = 0; i < adjacentCoords.length; i++) {
-                var dx = adjacentCoords[i][0];
-                var dy = adjacentCoords[i][1];
-                var src = hyperStep(c.x, c.y, -dx, -dy);
-                if (!src || !src.charge || !hyperIsWire(src)) continue;
-                var dst = hyperStep(c.x, c.y, dx, dy);
-                if (!dst || dst.charge || dst.chargeCD || !hyperIsWire(dst)) continue;
-                targets.push(dst);
-                amounts.push(src.charge);
+                var hx = adjacentCoords[i][0];
+                var hy = adjacentCoords[i][1];
+                var s = hyperPixelAt(r.x + hx, r.y + hy);
+                if (!s || hyperRouters[s.element] || !s.charge || !hyperIsWire(s)) continue;
+
+                // s is a charged wire touching this piece: follow the path from s into the piece
+                dests.length = 0;
+                hyperRouteInto(s.x, s.y, -hx, -hy, dests);
+                for (var k = 0; k < dests.length; k++) {
+                    var dst = dests[k];
+                    if (dst === s || dst.charge || dst.chargeCD || !hyperIsWire(dst)) continue;
+                    targets.push(dst);
+                    amounts.push(s.charge);
+                }
             }
         }
 
-        for (var k = 0; k < targets.length; k++) {
-            if (!targets[k].charge) targets[k].charge = amounts[k];
+        for (var m = 0; m < targets.length; m++) {
+            if (!targets[m].charge) targets[m].charge = amounts[m];
         }
     }
-    hyperCrosses.length = 0;
+    hyperRouterPixels.length = 0;
 });
 
 // ---------------------------------------------------------------
