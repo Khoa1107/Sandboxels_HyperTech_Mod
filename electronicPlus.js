@@ -241,6 +241,11 @@ if (hyperSensor) {
 // go to the same three sides as vanilla: below, right and left.
 var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "HyperPressurePlate", "#0ea5e9", {
     isOn: function(p) { return !!p.on; },
+    // Outputs only below, right and left; never to the pixel on top
+    // (a gate resting on the plate is what presses it, so it must not read it back)
+    feeds: function(p, x, y) {
+        return (x === p.x && y === p.y + 1) || (y === p.y && (x === p.x + 1 || x === p.x - 1));
+    },
     seeds: function(p) {
         var found = [];
         var below = hyperPixelAt(p.x, p.y + 1);
@@ -334,10 +339,17 @@ function hyperIsWire(p) {
     return info.superconductAt !== undefined && p.temp <= info.superconductAt;
 }
 
+// Does a HyperTech source output to the gate's position? (sources without a
+// `feeds` function, like the battery, output to every side)
+function hyperSourceFeeds(source, gate) {
+    var type = hyperTypes[source.element];
+    return !type.feeds || type.feeds(source, gate.x, gate.y);
+}
+
 // Does this neighbor count as an input for `gate`?
 function hyperIsLogicInput(p, gate) {
     if (!p) return false;
-    if (hyperTypes[p.element]) return true;   // battery, sensor, plate, receiver
+    if (hyperTypes[p.element]) return hyperSourceFeeds(p, gate);   // battery, sensor, plate, receiver
     if (hyperLogicTypes[p.element]) {
         // another gate counts only if it points straight at this one
         var d = hyperDirCoords(p);
@@ -439,6 +451,8 @@ runEveryTick(function() {
                 var inValue;
                 if (back && hyperLogicTypes[back.element]) {
                     inValue = hyperIsLogicInput(back, gate) && hyperIsCharged(back);
+                } else if (back && hyperTypes[back.element] && !hyperSourceFeeds(back, gate)) {
+                    inValue = false;   // a source that doesn't output to this side
                 } else {
                     inValue = hyperIsCharged(back);
                 }
