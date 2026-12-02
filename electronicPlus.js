@@ -13,16 +13,32 @@ var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColo
 var hyperDevices = [];       // flood sources seen this tick
 var hyperLogicPixels = [];   // logic gates seen this tick
 var hyperTransmitters = [];  // transmitters seen this tick
+var hyperCrosses = [];       // cross sections seen this tick
 
 function hyperPixelAt(x, y) {
     return (pixelMap[x] && pixelMap[x][y]) || null;
 }
 
-// The existing pixels directly next to p
+// The first pixel found from (x, y) in direction (dx, dy), going straight
+// through any HyperCrossSection pixels on the way (they act as plain wire
+// crossings). Returns null if there is nothing.
+function hyperStep(x, y, dx, dy) {
+    var nx = x + dx;
+    var ny = y + dy;
+    var q = hyperPixelAt(nx, ny);
+    while (q && q.element === "hyper_cross") {
+        nx += dx;
+        ny += dy;
+        q = hyperPixelAt(nx, ny);
+    }
+    return q;
+}
+
+// The existing pixels next to p (looking straight through cross sections)
 function hyperNeighbors(p) {
     var found = [];
     for (var i = 0; i < adjacentCoords.length; i++) {
-        var q = hyperPixelAt(p.x + adjacentCoords[i][0], p.y + adjacentCoords[i][1]);
+        var q = hyperStep(p.x, p.y, adjacentCoords[i][0], adjacentCoords[i][1]);
         if (q) found.push(q);
     }
     return found;
@@ -79,13 +95,12 @@ function superChargeNetwork(seeds, visited) {
 
         // Add connected conductive neighbors (each pixel is queued at most once)
         for (var j = 0; j < adjacentCoords.length; j++) {
-            var nx = current.x + adjacentCoords[j][0];
-            var ny = current.y + adjacentCoords[j][1];
-
-            var next = hyperPixelAt(nx, ny);
+            // Straight through any cross sections: a path entering a cross
+            // leaves on the opposite side, never sideways
+            var next = hyperStep(current.x, current.y, adjacentCoords[j][0], adjacentCoords[j][1]);
             if (!next) continue;
 
-            var nextKey = ny * 65536 + nx;
+            var nextKey = next.y * 65536 + next.x;
             if (visited.has(nextKey)) continue;
 
             var nextInfo = elements[next.element];
@@ -113,6 +128,7 @@ runPerPixel(function(pixel) {
     if (hyperTypes[key]) hyperDevices.push(pixel);
     else if (hyperLogicTypes[key]) hyperLogicPixels.push(pixel);
     else if (key === "hyper_transmitter") hyperTransmitters.push(pixel);
+    else if (key === "hyper_cross") hyperCrosses.push(pixel);
 });
 
 // After every pixel has ticked, flood from each active source. This is
@@ -243,14 +259,15 @@ var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "Hyp
     isOn: function(p) { return !!p.on; },
     // Outputs only below, right and left; never to the pixel on top
     // (a gate resting on the plate is what presses it, so it must not read it back)
-    feeds: function(p, x, y) {
-        return (x === p.x && y === p.y + 1) || (y === p.y && (x === p.x + 1 || x === p.x - 1));
+    // (dx, dy) is the direction from the plate towards the pixel being fed
+    feeds: function(p, dx, dy) {
+        return (dx === 0 && dy === 1) || (dy === 0 && (dx === 1 || dx === -1));
     },
     seeds: function(p) {
         var found = [];
-        var below = hyperPixelAt(p.x, p.y + 1);
-        var right = hyperPixelAt(p.x + 1, p.y);
-        var left = hyperPixelAt(p.x - 1, p.y);
+        var below = hyperStep(p.x, p.y, 0, 1);
+        var right = hyperStep(p.x, p.y, 1, 0);
+        var left = hyperStep(p.x, p.y, -1, 0);
         if (below) found.push(below);
         if (right) found.push(right);
         if (left) found.push(left);
@@ -343,7 +360,7 @@ function hyperIsWire(p) {
 // `feeds` function, like the battery, output to every side)
 function hyperSourceFeeds(source, gate) {
     var type = hyperTypes[source.element];
-    return !type.feeds || type.feeds(source, gate.x, gate.y);
+    return !type.feeds || type.feeds(source, Math.sign(gate.x - source.x), Math.sign(gate.y - source.y));
 }
 
 // Does this neighbor count as an input for `gate`?
@@ -353,7 +370,7 @@ function hyperIsLogicInput(p, gate) {
     if (hyperLogicTypes[p.element]) {
         // another gate counts only if it points straight at this one
         var d = hyperDirCoords(p);
-        return p.x + d[0] === gate.x && p.y + d[1] === gate.y;
+        return hyperStep(p.x, p.y, d[0], d[1]) === gate;
     }
     return hyperIsWire(p);
 }
@@ -444,7 +461,7 @@ runEveryTick(function() {
             nextDir[n] = d;
             var shouldBeOn;
 
-            var back = hyperPixelAt(gate.x - d[0], gate.y - d[1]);
+            var back = hyperStep(gate.x, gate.y, -d[0], -d[1]);
 
             if (type.single) {
                 // Inverter: the only input is opposite the output
@@ -460,8 +477,8 @@ runEveryTick(function() {
             } else {
                 // Back side, then the two sides: only sides with an input count
                 var values = [];
-                var sideA = hyperPixelAt(gate.x + d[1], gate.y - d[0]);
-                var sideB = hyperPixelAt(gate.x - d[1], gate.y + d[0]);
+                var sideA = hyperStep(gate.x, gate.y, d[1], -d[0]);
+                var sideB = hyperStep(gate.x, gate.y, -d[1], d[0]);
                 if (hyperIsLogicInput(back, gate)) values.push(hyperIsCharged(back));
                 if (hyperIsLogicInput(sideA, gate)) values.push(hyperIsCharged(sideA));
                 if (hyperIsLogicInput(sideB, gate)) values.push(hyperIsCharged(sideB));
@@ -485,7 +502,7 @@ runEveryTick(function() {
 
             if (on) {
                 var dd = nextDir[m];
-                var output = hyperPixelAt(g.x + dd[0], g.y + dd[1]);
+                var output = hyperStep(g.x, g.y, dd[0], dd[1]);
                 // A gate on the output side reads this gate's state directly;
                 // anything else gets the normal supercharge flood
                 if (output && !hyperLogicTypes[output.element]) {
@@ -495,6 +512,53 @@ runEveryTick(function() {
         }
     }
     hyperLogicPixels.length = 0;
+});
+
+// ---------------------------------------------------------------
+// HyperCrossSection: a wire crossing. A copy of the vanilla wire that is not
+// conductive on its own; instead charge goes straight through it:
+// left <-> right and up <-> down. The two paths never touch each other.
+//  - Supercharge floods pass straight through (see hyperStep).
+//  - Vanilla charge is relayed across at the end of each tick (one tick of delay).
+// Several cross sections in a row work as one longer crossing.
+// ---------------------------------------------------------------
+var hyperCross = makeHyperVariant("wire", "hyper_cross", "HyperCrossSection", "#94a3b8", null);
+if (hyperCross) {
+    delete hyperCross.conduct;   // vanilla electricity must not spread through it sideways
+    hyperCross.tick = function(pixel) {
+        doDefaults(pixel);
+    };
+    hyperCross.desc = "Wire crossing: charge passes straight through (left-right and up-down). The two paths are insulated from each other.";
+}
+
+// Relay vanilla charge across each cross section, per direction
+runEveryTick(function() {
+    var count = hyperCrosses.length;
+    if (count > 0) {
+        var targets = [];
+        var amounts = [];
+
+        // Read first, apply after, so a charge can't hop several crossings in one tick
+        for (var n = 0; n < count; n++) {
+            var c = hyperCrosses[n];
+            if (c.del) continue;
+            for (var i = 0; i < adjacentCoords.length; i++) {
+                var dx = adjacentCoords[i][0];
+                var dy = adjacentCoords[i][1];
+                var src = hyperStep(c.x, c.y, -dx, -dy);
+                if (!src || !src.charge || !hyperIsWire(src)) continue;
+                var dst = hyperStep(c.x, c.y, dx, dy);
+                if (!dst || dst.charge || dst.chargeCD || !hyperIsWire(dst)) continue;
+                targets.push(dst);
+                amounts.push(src.charge);
+            }
+        }
+
+        for (var k = 0; k < targets.length; k++) {
+            if (!targets[k].charge) targets[k].charge = amounts[k];
+        }
+    }
+    hyperCrosses.length = 0;
 });
 
 // ---------------------------------------------------------------
