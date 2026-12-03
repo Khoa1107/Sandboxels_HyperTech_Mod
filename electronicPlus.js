@@ -6,6 +6,11 @@
 // Shared state and helpers
 // ---------------------------------------------------------------
 var HYPER_CHARGE = 0.2;              // charge value the flood applies
+// When a pixel stops being supercharged (its source turned off or went away),
+// switch its charge off in that same tick instead of letting vanilla electricity
+// fade it out. Set to false to get the old behavior back.
+var HYPER_CLEAR_ON_OFF = true;
+var hyperFloodedList = [];           // pixels supercharged since the last end-of-tick cleanup
 var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged by anything (not saved with the pixel)
 var hyperDeviceAt = new WeakMap();   // pixel -> tick it was last flooded by the source pass (just before gates read)
 var hyperLateAt = new WeakMap();     // pixel -> tick it was last flooded by a gate output or the tool (read one tick later)
@@ -142,6 +147,7 @@ function superChargeNetwork(seeds, visited) {
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
         hyperChargedAt.set(current, pixelTicks);
+        if (HYPER_CLEAR_ON_OFF) hyperFloodedList.push(current);
         (hyperFloodPhase === 1 ? hyperDeviceAt : hyperLateAt).set(current, pixelTicks);
 
         if (info.colorOn) {
@@ -873,4 +879,30 @@ if (hyperReceiver) {
 // Registered last, so it clears the list after the receivers and gates have used it
 runEveryTick(hyperSafe("clear", function() {
     hyperTransmitters.length = 0;
+
+    // Switch off the charge of pixels that were supercharged earlier but not this
+    // tick (every source runs before this point, so anything still powered by any
+    // source was just flooded again and is kept)
+    var keep = [];
+    if (HYPER_CLEAR_ON_OFF) {
+        var seen = new WeakSet();
+        for (var i = 0; i < hyperFloodedList.length; i++) {
+            var p = hyperFloodedList[i];
+            if (seen.has(p)) continue;
+            seen.add(p);
+            if (p.del || hyperPixelAt(p.x, p.y) !== p) continue;
+
+            if (hyperChargedAt.get(p) === pixelTicks) {   // still powered this tick
+                keep.push(p);
+                continue;
+            }
+            if (p.charge !== undefined) {
+                delete p.charge;
+                delete p.chargeStart;
+                var info = elements[p.element];
+                if (info && info.colorOn) p.color = pixelColorPick(p);   // back to the unlit color
+            }
+        }
+    }
+    hyperFloodedList = keep;
 }));
