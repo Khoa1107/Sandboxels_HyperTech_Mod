@@ -23,6 +23,22 @@ var hyperOutScratch = [];    // scratch list used for gate outputs
 var hyperSideScratch = [];   // scratch lists used when a gate reads an input side
 var hyperSideArrivals = [];
 
+// Runs a hook so that an error inside this mod is logged (a few times) instead
+// of stopping the game's tick loop
+var hyperErrorCount = 0;
+function hyperSafe(label, fn) {
+    return function() {
+        try {
+            return fn.apply(this, arguments);
+        } catch (err) {
+            if (hyperErrorCount < 5) {
+                hyperErrorCount++;
+                console.error("electronicPlus (" + label + "):", err);
+            }
+        }
+    };
+}
+
 function hyperPixelAt(x, y) {
     return (pixelMap[x] && pixelMap[x][y]) || null;
 }
@@ -178,17 +194,17 @@ function hyperFloodFrom(dev, visited) {
 }
 
 // One collector for every HyperTech element (instead of one callback per kind)
-runPerPixel(function(pixel) {
+runPerPixel(hyperSafe("collect", function(pixel) {
     var key = pixel.element;
     if (hyperTypes[key]) hyperDevices.push(pixel);
     else if (hyperLogicTypes[key]) hyperLogicPixels.push(pixel);
     else if (key === "hyper_transmitter") hyperTransmitters.push(pixel);
     else if (hyperRouters[key]) hyperRouterPixels.push(pixel);
-});
+}));
 
 // After every pixel has ticked, flood from each active source. This is
 // registered first so the gates below see this tick's results.
-runEveryTick(function() {
+runEveryTick(hyperSafe("sources", function() {
     var visited = hyperFloodVisited();
     var receivers = null;
 
@@ -199,6 +215,7 @@ runEveryTick(function() {
             if (dev.del) continue;
 
             // Receivers depend on the transmitters' state, so they go after everything else
+            // (the loop below)
             if (dev.element === "hyper_receiver") {
                 (receivers || (receivers = [])).push(dev);
                 continue;
@@ -206,13 +223,28 @@ runEveryTick(function() {
             hyperFloodFrom(dev, visited);
         }
         if (receivers) {
-            for (var r = 0; r < receivers.length; r++) hyperFloodFrom(receivers[r], visited);
+            // A receiver's flood can charge a transmitter on another channel, so
+            // keep going in rounds until no new channel switches on. Each round
+            // only needs this tick's state, so turning off is as fast as turning on.
+            var done = new Array(receivers.length);
+            var progress = true;
+            while (progress) {
+                progress = false;
+                hyperChannelCache.tick = -1;                 // recompute the active channels
+                var active = hyperActiveChannels();
+                for (var r = 0; r < receivers.length; r++) {
+                    if (done[r] || !active[hyperChannelKey(receivers[r])]) continue;
+                    done[r] = true;
+                    hyperFloodFrom(receivers[r], visited);
+                    progress = true;
+                }
+            }
         }
     } finally {
         hyperFloodPhase = 0;
+        hyperDevices.length = 0;
     }
-    hyperDevices.length = 0;
-});
+}));
 
 // ---------------------------------------------------------------
 // SuperBattery and SuperShock
@@ -293,7 +325,7 @@ var hyperSensor = makeHyperVariant("sensor", "hyper_sensor", "HyperSensor", "#38
     seeds: hyperNeighbors
 });
 if (hyperSensor) {
-    hyperSensor.tick = function(pixel) {
+    hyperSensor.tick = hyperSafe("sensor", function(pixel) {
         var on = false;
         var ignoreList = (elements.sensor && elements.sensor.ignore) || [];
         for (var i = 0; i < adjacentCoords.length; i++) {
@@ -315,7 +347,7 @@ if (hyperSensor) {
         }
         pixel.hyperOn = on;
         doDefaults(pixel);
-    };
+    });
 }
 
 // HyperPressurePlate: same logic as the vanilla plate (pixel.on is set
@@ -338,7 +370,7 @@ var hyperPlate = makeHyperVariant("pressure_plate", "hyper_pressure_plate", "Hyp
     }
 });
 if (hyperPlate) {
-    hyperPlate.tick = function(pixel) {
+    hyperPlate.tick = hyperSafe("plate", function(pixel) {
         if (!isEmpty(pixel.x, pixel.y-1, true)) {
             var above = pixelMap[pixel.x][pixel.y-1];
             if (pixel.min && elements[above.element].density < pixel.min) {}
@@ -351,7 +383,7 @@ if (hyperPlate) {
         }
         tryMove(pixel, pixel.x, pixel.y+1);
         doDefaults(pixel);
-    };
+    });
 }
 
 // ---------------------------------------------------------------
@@ -420,14 +452,6 @@ function hyperIsCharged(p) {
     var chargedAt = hyperChargedAt.get(p);
     if (chargedAt !== undefined && pixelTicks - chargedAt <= 2) return false;
     return !!p.charge;
-}
-
-// Transmitters are read before this tick's floods have all happened (a
-// receiver on another channel can be what charges them), so they accept a
-// supercharge from the last tick as well
-function hyperIsTxCharged(p) {
-    var chargedAt = hyperChargedAt.get(p);
-    return !!p.charge || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
 }
 
 // "A piece of wire": a conductive pixel (or superconducting at its temperature)
@@ -555,7 +579,8 @@ makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", false,
     "XNOR gate: on when an even number of connected inputs are charged." + HYPER_GATE_NOTE);
 
 // Evaluate gates after the sources have flooded this tick
-runEveryTick(function() {
+runEveryTick(hyperSafe("gates", function() {
+  try {
     var count = hyperLogicPixels.length;
     if (count > 0) {
         var nextOn = new Array(count);   // true / false, or null for a gate to skip
@@ -622,8 +647,10 @@ runEveryTick(function() {
             }
         }
     }
+  } finally {
     hyperLogicPixels.length = 0;
-});
+  }
+}));
 
 // ---------------------------------------------------------------
 // Wire sections: HyperCrossSection, HyperLSection, HyperTSection
@@ -753,7 +780,8 @@ makeHyperSection("hyper_path", "HyperPathSection", "#b8c0cc",
     function(pixel) { return hyperDirCoords(pixel)[0] !== 0 ? "\u21D4" : "\u21D5"; });   // ⇔ or ⇕
 
 // Relay vanilla charge through the sections, once per tick
-runEveryTick(function() {
+runEveryTick(hyperSafe("sections", function() {
+  try {
     var count = hyperRouterPixels.length;
     if (count > 0) {
         var targets = [];
@@ -786,8 +814,10 @@ runEveryTick(function() {
             if (!targets[m].charge) targets[m].charge = amounts[m];
         }
     }
+  } finally {
     hyperRouterPixels.length = 0;
-});
+  }
+}));
 
 // ---------------------------------------------------------------
 // HyperTransmitter and HyperReceiver
@@ -810,7 +840,7 @@ function hyperActiveChannels() {
         var active = {};
         for (var i = 0; i < hyperTransmitters.length; i++) {
             var tx = hyperTransmitters[i];
-            if (!tx.del && hyperIsTxCharged(tx)) active[hyperChannelKey(tx)] = true;
+            if (!tx.del && hyperIsCharged(tx)) active[hyperChannelKey(tx)] = true;
         }
         hyperChannelCache.tick = pixelTicks;
         hyperChannelCache.active = active;
@@ -841,6 +871,6 @@ if (hyperReceiver) {
 }
 
 // Registered last, so it clears the list after the receivers and gates have used it
-runEveryTick(function() {
+runEveryTick(hyperSafe("clear", function() {
     hyperTransmitters.length = 0;
-});
+}));
