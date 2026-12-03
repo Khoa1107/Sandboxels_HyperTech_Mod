@@ -6,7 +6,10 @@
 // Shared state and helpers
 // ---------------------------------------------------------------
 var HYPER_CHARGE = 0.2;              // charge value the flood applies
-var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged (not saved with the pixel)
+var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged by anything (not saved with the pixel)
+var hyperDeviceAt = new WeakMap();   // pixel -> tick it was last flooded by the source pass (just before gates read)
+var hyperLateAt = new WeakMap();     // pixel -> tick it was last flooded by a gate output or the tool (read one tick later)
+var hyperFloodPhase = 0;             // 1 while the source pass is running
 
 var hyperTypes = {};         // flood sources: element key -> { isOn(pixel), seeds(pixel) } (null for the transmitter)
 var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColor, offColor }
@@ -123,6 +126,7 @@ function superChargeNetwork(seeds, visited) {
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
         hyperChargedAt.set(current, pixelTicks);
+        (hyperFloodPhase === 1 ? hyperDeviceAt : hyperLateAt).set(current, pixelTicks);
 
         if (info.colorOn) {
             current.color = pixelColorPick(current);
@@ -163,6 +167,16 @@ function superChargeNetwork(seeds, visited) {
     }
 }
 
+// Floods from one source if it is on
+function hyperFloodFrom(dev, visited) {
+    var type = hyperTypes[dev.element];
+    if (!type || !type.isOn(dev)) return;
+
+    // Never charge the source itself, only the network around it
+    visited.add(dev.y * 65536 + dev.x);
+    superChargeNetwork(type.seeds(dev), visited);
+}
+
 // One collector for every HyperTech element (instead of one callback per kind)
 runPerPixel(function(pixel) {
     var key = pixel.element;
@@ -176,15 +190,26 @@ runPerPixel(function(pixel) {
 // registered first so the gates below see this tick's results.
 runEveryTick(function() {
     var visited = hyperFloodVisited();
-    for (var d = 0; d < hyperDevices.length; d++) {
-        var dev = hyperDevices[d];
-        if (dev.del) continue;
-        var type = hyperTypes[dev.element];
-        if (!type || !type.isOn(dev)) continue;
+    var receivers = null;
 
-        // Never charge the source itself, only the network around it
-        visited.add(dev.y * 65536 + dev.x);
-        superChargeNetwork(type.seeds(dev), visited);
+    hyperFloodPhase = 1;
+    try {
+        for (var d = 0; d < hyperDevices.length; d++) {
+            var dev = hyperDevices[d];
+            if (dev.del) continue;
+
+            // Receivers depend on the transmitters' state, so they go after everything else
+            if (dev.element === "hyper_receiver") {
+                (receivers || (receivers = [])).push(dev);
+                continue;
+            }
+            hyperFloodFrom(dev, visited);
+        }
+        if (receivers) {
+            for (var r = 0; r < receivers.length; r++) hyperFloodFrom(receivers[r], visited);
+        }
+    } finally {
+        hyperFloodPhase = 0;
     }
     hyperDevices.length = 0;
 });
@@ -376,12 +401,31 @@ function hyperShade(hex, factor) {
 // Is this pixel "charged" as seen by a gate?
 //  - HyperTech sources report their own state (battery: always on, receiver: its channel, ...)
 //  - gates report the state they had before this update
-//  - anything else: vanilla charge, or supercharged within the last tick
+//  - anything else, using when it was last supercharged:
+//      by the source pass this tick -> charged (the sources flood just before gates read);
+//      by a gate output or the tool within the last tick -> charged (those floods
+//      happen after, or before, the gates read, so they arrive one tick later);
+//      supercharged by us a tick or two ago but not now -> off, even if some
+//      vanilla charge is left over, so turning off is as fast as turning on;
+//      otherwise the pixel's vanilla charge.
 function hyperIsCharged(p) {
     if (!p) return false;
     var source = hyperTypes[p.element];
     if (source) return !!source.isOn(p);
     if (hyperLogicTypes[p.element]) return !!p.hyperOn;
+
+    if (hyperDeviceAt.get(p) === pixelTicks) return true;
+    var lateAt = hyperLateAt.get(p);
+    if (lateAt !== undefined && pixelTicks - lateAt <= 1) return true;
+    var chargedAt = hyperChargedAt.get(p);
+    if (chargedAt !== undefined && pixelTicks - chargedAt <= 2) return false;
+    return !!p.charge;
+}
+
+// Transmitters are read before this tick's floods have all happened (a
+// receiver on another channel can be what charges them), so they accept a
+// supercharge from the last tick as well
+function hyperIsTxCharged(p) {
     var chargedAt = hyperChargedAt.get(p);
     return !!p.charge || (chargedAt !== undefined && pixelTicks - chargedAt <= 1);
 }
@@ -766,7 +810,7 @@ function hyperActiveChannels() {
         var active = {};
         for (var i = 0; i < hyperTransmitters.length; i++) {
             var tx = hyperTransmitters[i];
-            if (!tx.del && hyperIsCharged(tx)) active[hyperChannelKey(tx)] = true;
+            if (!tx.del && hyperIsTxCharged(tx)) active[hyperChannelKey(tx)] = true;
         }
         hyperChannelCache.tick = pixelTicks;
         hyperChannelCache.active = active;
