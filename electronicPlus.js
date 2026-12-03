@@ -8,10 +8,8 @@
 var HYPER_CHARGE = 0.2;              // charge value the flood applies
 var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged by anything (not saved with the pixel)
 var hyperDeviceAt = new WeakMap();   // pixel -> tick it was last flooded by the source pass (just before gates read)
-var hyperLateAt = new WeakMap();    // pixel -> tick it was last flooded by a gate output or the tool (read one tick later)
+var hyperLateAt = new WeakMap();     // pixel -> tick it was last flooded by a gate output or the tool (read one tick later)
 var hyperFloodPhase = 0;             // 1 while the source pass is running
-var hyperPoweredThisTick = new Set();
-var hyperPoweredLastTick = new Set();
 
 var hyperTypes = {};         // flood sources: element key -> { isOn(pixel), seeds(pixel) } (null for the transmitter)
 var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColor, offColor }
@@ -140,8 +138,6 @@ function superChargeNetwork(seeds, visited) {
         if (conductivity === undefined || conductivity <= 0) continue;
 
         // Maintain permanent charge
-        // Record that this pixel is powered this tick
-        hyperPoweredThisTick.add(current);
         current.charge = HYPER_CHARGE;
         current.chargeStart = pixelTicks;
         delete current.chargeCD;
@@ -209,8 +205,6 @@ runPerPixel(hyperSafe("collect", function(pixel) {
 // After every pixel has ticked, flood from each active source. This is
 // registered first so the gates below see this tick's results.
 runEveryTick(hyperSafe("sources", function() {
-    hyperPoweredThisTick.clear();
-
     var visited = hyperFloodVisited();
     var receivers = null;
 
@@ -246,20 +240,6 @@ runEveryTick(hyperSafe("sources", function() {
                 }
             }
         }
-                // Turn off pixels that were powered last tick
-        // but are no longer connected to an active source.
-        hyperPoweredLastTick.forEach(function(p) {
-            if (!p || p.del || hyperPoweredThisTick.has(p)) return;
-
-            p.charge = 0;
-            delete p.chargeCD;
-            delete p.chargeStart;
-
-            hyperChargedAt.delete(p);
-            hyperDeviceAt.delete(p);
-            hyperLateAt.delete(p);
-        });
-        
     } finally {
         hyperFloodPhase = 0;
         hyperDevices.length = 0;
@@ -669,9 +649,6 @@ runEveryTick(hyperSafe("gates", function() {
     }
   } finally {
     hyperLogicPixels.length = 0;
-
-    // Save all currently powered pixels, including gate outputs.
-    hyperPoweredLastTick = new Set(hyperPoweredThisTick);
   }
 }));
 
