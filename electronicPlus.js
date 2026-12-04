@@ -14,7 +14,13 @@ var hyperFloodedList = [];           // pixels supercharged since the last end-o
 var hyperChargedAt = new WeakMap();  // pixel -> tick it was last supercharged by anything (not saved with the pixel)
 var hyperDeviceAt = new WeakMap();   // pixel -> tick it was last flooded by the source pass (just before gates read)
 var hyperLateAt = new WeakMap();     // pixel -> tick it was last flooded by a gate output or the tool (read one tick later)
-var hyperFloodPhase = 0;             // 1 while the source pass is running
+var hyperToolAt = new WeakMap();     // pixel -> tick it was last flooded by the SuperShock tool
+var hyperFloodPhase = 0;             // 1 = source pass running, 2 = SuperShock tool, 0 = gate outputs
+// How many times per tick the gates may re-evaluate to let signals travel through
+// chains of gates and feedback loops (only HyperDelay adds a tick). 1 = one tick per gate.
+var HYPER_SETTLE_PASSES = 8;
+var hyperLateWindow = 1;             // how many ticks old a gate-output flood may be and still count as charged
+var hyperGateFlooded = [];           // pixels flooded by gate outputs during this tick's settling
 
 var hyperTypes = {};         // flood sources: element key -> { isOn(pixel), seeds(pixel) } (null for the transmitter)
 var hyperLogicTypes = {};    // logic gates: element key -> { single, fn, onColor, offColor }
@@ -116,7 +122,7 @@ function hyperFloodVisited() {
 
 // Charges every conductive pixel connected to the seed pixels.
 // `visited` is an optional Set of pixel keys (y * 65536 + x) that are skipped.
-function superChargeNetwork(seeds, visited) {
+function superChargeNetwork(seeds, visited, record) {
     visited = visited || new Set();
     var queue = [];
 
@@ -148,7 +154,8 @@ function superChargeNetwork(seeds, visited) {
         delete current.chargeCD;
         hyperChargedAt.set(current, pixelTicks);
         if (HYPER_CLEAR_ON_OFF) hyperFloodedList.push(current);
-        (hyperFloodPhase === 1 ? hyperDeviceAt : hyperLateAt).set(current, pixelTicks);
+        (hyperFloodPhase === 1 ? hyperDeviceAt : (hyperFloodPhase === 2 ? hyperToolAt : hyperLateAt)).set(current, pixelTicks);
+        if (record) record.push(current);
 
         if (info.colorOn) {
             current.color = pixelColorPick(current);
@@ -294,7 +301,12 @@ elements.supershock = {
             superShockState.tick = pixelTicks;
             superShockState.visited = new Set();
         }
-        superChargeNetwork([pixel], superShockState.visited);
+        hyperFloodPhase = 2;
+        try {
+            superChargeNetwork([pixel], superShockState.visited);
+        } finally {
+            hyperFloodPhase = 0;
+        }
     },
     category: "hypertech",
     excludeRandom: true,
@@ -453,8 +465,10 @@ function hyperIsCharged(p) {
     if (hyperLogicTypes[p.element]) return !!p.hyperOn;
 
     if (hyperDeviceAt.get(p) === pixelTicks) return true;
+    var toolAt = hyperToolAt.get(p);
+    if (toolAt !== undefined && pixelTicks - toolAt <= 1) return true;
     var lateAt = hyperLateAt.get(p);
-    if (lateAt !== undefined && pixelTicks - lateAt <= 1) return true;
+    if (lateAt !== undefined && pixelTicks - lateAt <= hyperLateWindow) return true;
     var chargedAt = hyperChargedAt.get(p);
     if (chargedAt !== undefined && pixelTicks - chargedAt <= 2) return false;
     return !!p.charge;
@@ -584,76 +598,165 @@ makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", false,
     function(v) { return v.filter(Boolean).length % 2 === 0; },
     "XNOR gate: on when an even number of connected inputs are charged." + HYPER_GATE_NOTE);
 
-// Evaluate gates after the sources have flooded this tick
+// ---------------------------------------------------------------
+// Gate pass: runs after the sources have flooded this tick.
+//
+// Gates settle within the tick: every pass re-reads all inputs, switches the
+// gates that changed and floods their outputs again, and this repeats until
+// nothing changes (at most HYPER_SETTLE_PASSES times). So a signal passes
+// through any number of ordinary gates in the same tick, and HyperDelay is the
+// only thing that adds a tick, which is what lets a loop like
+// "delay -> AND -> back into the delay" hold steady.
+// A loop with no delay in it can't settle (a NOT gate feeding itself, say); it
+// falls back to one tick per gate for that tick, so it just blinks.
+// ---------------------------------------------------------------
+
+// Reads every gate's inputs and returns the states the gates would switch to.
+// `state` holds each gate's current output (published as gate.hyperOn so gates
+// pointing at each other can read it). For a delay gate `inputs[i]` receives the
+// input it has seen (its output next tick); its own output never changes during a tick.
+function hyperEvaluateGates(gates, types, dirs, state, inputs) {
+    var next = new Array(gates.length);
+    for (var i = 0; i < gates.length; i++) {
+        var gate = gates[i];
+        var type = types[i];
+        var d = dirs[i];
+        var shouldBeOn;
+
+        if (type.single) {
+            // Inverter / delay: the only input is opposite the output
+            var inValue = hyperReadSide(gate, -d[0], -d[1], true) === 1;
+            if (type.delay) {
+                inputs[i] = inValue;
+                shouldBeOn = state[i];
+            } else {
+                shouldBeOn = !!type.fn([inValue]);
+            }
+        } else {
+            // Back side, then the two sides: only sides with an input count
+            var values = [];
+            var sideState = hyperReadSide(gate, -d[0], -d[1], false);
+            if (sideState >= 0) values.push(sideState === 1);
+            sideState = hyperReadSide(gate, d[1], -d[0], false);
+            if (sideState >= 0) values.push(sideState === 1);
+            sideState = hyperReadSide(gate, -d[1], d[0], false);
+            if (sideState >= 0) values.push(sideState === 1);
+            shouldBeOn = values.length > 0 && !!type.fn(values);
+        }
+        next[i] = shouldBeOn;
+    }
+    return next;
+}
+
+// Makes the world match `state`: undoes this tick's gate floods, publishes the
+// states, and floods the output of every gate that is on
+function hyperRefloodGates(gates, dirs, state) {
+    var visited = hyperFloodVisited();
+
+    for (var i = 0; i < hyperGateFlooded.length; i++) {
+        var p = hyperGateFlooded[i];
+        delete p.charge;
+        delete p.chargeStart;
+        hyperChargedAt.delete(p);
+        hyperLateAt.delete(p);
+        visited.delete(p.y * 65536 + p.x);
+        var info = elements[p.element];
+        if (info && info.colorOn) p.color = pixelColorPick(p);
+    }
+    hyperGateFlooded.length = 0;
+
+    for (var g = 0; g < gates.length; g++) {
+        gates[g].hyperOn = state[g];
+        if (!state[g]) continue;
+        hyperOutScratch.length = 0;
+        hyperRouteInto(gates[g].x, gates[g].y, dirs[g][0], dirs[g][1], hyperOutScratch);
+        // Gates on the output side read this gate's state directly (they aren't
+        // conductive, so the flood skips them); the rest get flooded
+        if (hyperOutScratch.length > 0) superChargeNetwork(hyperOutScratch, visited, hyperGateFlooded);
+    }
+}
+
+function hyperStateKey(state) {
+    var key = "";
+    for (var i = 0; i < state.length; i++) key += state[i] ? "1" : "0";
+    return key;
+}
+
+function hyperSameStates(a, b) {
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    return true;
+}
+
 runEveryTick(hyperSafe("gates", function() {
   try {
-    var count = hyperLogicPixels.length;
-    if (count > 0) {
-        var nextOn = new Array(count);   // true / false, or null for a gate to skip
-        var nextDir = new Array(count);
-        var nextPrev = new Array(count); // delay gates: the input seen this tick
-
-        // Phase 1: work out every gate's next state from the CURRENT states,
-        // so gate order doesn't matter
-        for (var n = 0; n < count; n++) {
+    if (hyperLogicPixels.length > 0) {
+        var gates = [];
+        var types = [];
+        var dirs = [];
+        for (var n = 0; n < hyperLogicPixels.length; n++) {
             var gate = hyperLogicPixels[n];
             var type = gate.del ? null : hyperLogicTypes[gate.element];
-            if (!type) { nextOn[n] = null; continue; }
-
-            var d = hyperDirCoords(gate);
-            nextDir[n] = d;
-            var shouldBeOn;
-
-            if (type.single) {
-                // Inverter / delay: the only input is opposite the output
-                var inValue = hyperReadSide(gate, -d[0], -d[1], true) === 1;
-                if (type.delay) {
-                    // The output this tick is the input seen on the previous tick
-                    shouldBeOn = !!gate.hyperPrev;
-                    nextPrev[n] = inValue;
-                } else {
-                    shouldBeOn = !!type.fn([inValue]);
-                }
-            } else {
-                // Back side, then the two sides: only sides with an input count
-                var values = [];
-                var sideState = hyperReadSide(gate, -d[0], -d[1], false);
-                if (sideState >= 0) values.push(sideState === 1);
-                sideState = hyperReadSide(gate, d[1], -d[0], false);
-                if (sideState >= 0) values.push(sideState === 1);
-                sideState = hyperReadSide(gate, -d[1], d[0], false);
-                if (sideState >= 0) values.push(sideState === 1);
-                shouldBeOn = values.length > 0 && !!type.fn(values);
-            }
-            nextOn[n] = shouldBeOn;
+            if (!type) continue;
+            gates.push(gate);
+            types.push(type);
+            dirs.push(hyperDirCoords(gate));
         }
 
-        // Phase 2: apply the new states and drive the outputs
-        var visited = hyperFloodVisited();
-        for (var m = 0; m < count; m++) {
-            if (nextOn[m] === null) continue;
-            var g = hyperLogicPixels[m];
-            var on = nextOn[m];
+        var count = gates.length;
+        var state = new Array(count);
+        for (var i = 0; i < count; i++) {
+            // A delay gate outputs what its input was last tick
+            state[i] = types[i].delay ? !!gates[i].hyperPrev : !!gates[i].hyperOn;
+        }
 
-            var t = hyperLogicTypes[g.element];
-            if (t.delay) g.hyperPrev = nextPrev[m];
+        var inputs = new Array(count);
+        var first = null;
+        var converged = false;
+        var cycle = false;
+        var seenStates = new Set([hyperStateKey(state)]);
+        hyperLateWindow = 0;   // while settling, only floods from this tick count
 
-            if (g.hyperOn !== on) {
-                g.hyperOn = on;
-                g.color = on ? t.onColor : t.offColor;
+        for (var pass = 1; pass <= HYPER_SETTLE_PASSES; pass++) {
+            hyperRefloodGates(gates, dirs, state);
+            var next = hyperEvaluateGates(gates, types, dirs, state, inputs);
+            if (hyperSameStates(next, state)) {
+                converged = true;
+                break;
             }
+            state = next;
+            if (pass === 1) first = next.slice();
 
-            if (on) {
-                var dd = nextDir[m];
-                hyperOutScratch.length = 0;
-                hyperRouteInto(g.x, g.y, dd[0], dd[1], hyperOutScratch);
-                // Gates on the output side read this gate's state directly (they
-                // aren't conductive, so the flood skips them); the rest get flooded
-                if (hyperOutScratch.length > 0) superChargeNetwork(hyperOutScratch, visited);
+            // Back to a state we already had this tick: the gates are going round
+            // in a loop that has no delay in it and will never settle
+            var key = hyperStateKey(state);
+            if (seenStates.has(key)) {
+                cycle = true;
+                break;
             }
+            seenStates.add(key);
+        }
+
+        if (!converged) {
+            // A loop that can't settle behaves like one tick per gate (the state
+            // after the first pass). A chain that is just longer than the pass
+            // limit keeps the progress it made and continues next tick.
+            if (cycle) state = first;
+            hyperRefloodGates(gates, dirs, state);
+            hyperEvaluateGates(gates, types, dirs, state, inputs);
+        }
+
+        // Apply the result
+        for (var k = 0; k < count; k++) {
+            var g = gates[k];
+            g.hyperOn = state[k];
+            var wanted = state[k] ? types[k].onColor : types[k].offColor;
+            if (g.color !== wanted) g.color = wanted;
+            if (types[k].delay) g.hyperPrev = inputs[k];
         }
     }
   } finally {
+    hyperLateWindow = 1;
+    hyperGateFlooded.length = 0;
     hyperLogicPixels.length = 0;
   }
 }));
