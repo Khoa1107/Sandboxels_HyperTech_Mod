@@ -32,7 +32,7 @@ This mod supports logic gates with built-in **3 inputs** and **1 output**. Each 
 
 ## Wire Variants
 
-Additional wire variants provide more flexibility when building circuits, making it easier to **connect crossed passed that usually requires transcievers in LogicGates.js.
+Additional wire variants provide more flexibility when building circuits, making it easier to **connect crossed wire paths** that usually requires transcievers in LogicGates.js.
 
 ![Image of some types of wire connection](images/image4.png)
 
