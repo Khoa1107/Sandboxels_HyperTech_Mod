@@ -25,6 +25,8 @@ pixelResizeButton.onclick = function() {
             size,
             true
         );
+        canvas.style.imageRendering = "pixelated";
+        canvas.style.imageRendering = "crisp-edges";
 
         // Disable smoothing after resizing
         let ctx = canvas.getContext("2d");
