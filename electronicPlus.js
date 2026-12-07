@@ -18,7 +18,16 @@ var hyperToolAt = new WeakMap();     // pixel -> tick it was last flooded by the
 var hyperFloodPhase = 0;             // 1 = source pass running, 2 = SuperShock tool, 0 = gate outputs
 // How many times per tick the gates may re-evaluate to let signals travel through
 // chains of gates and feedback loops (only HyperDelay adds a tick). 1 = one tick per gate.
-var HYPER_SETTLE_PASSES = 8;
+var HYPER_SETTLE_PASSES = 8;   // default; the "Logic Simulation Depth" setting overrides it when betterSettings.js is enabled
+var hyperDepthSetting = null;  // the setting object, once it has been registered (see the end of the file)
+
+// The number of passes to use this tick: the setting if there is one, else the default,
+// always a whole number from 1 to 64
+function hyperSettlePasses() {
+    var value = hyperDepthSetting ? Number(hyperDepthSetting.value) : NaN;
+    if (!isFinite(value)) value = HYPER_SETTLE_PASSES;
+    return Math.min(64, Math.max(1, Math.floor(value)));
+}
 var hyperLateWindow = 1;             // how many ticks old a gate-output flood may be and still count as charged
 var hyperGateFlooded = [];           // pixels flooded by gate outputs during this tick's settling
 
@@ -603,7 +612,7 @@ makeHyperLogic("hyper_xnor", "HyperXnor", "#14b8a6", false,
 //
 // Gates settle within the tick: every pass re-reads all inputs, switches the
 // gates that changed and floods their outputs again, and this repeats until
-// nothing changes (at most HYPER_SETTLE_PASSES times). So a signal passes
+// nothing changes (at most "Logic Simulation Depth" times, default 8). So a signal passes
 // through any number of ordinary gates in the same tick, and HyperDelay is the
 // only thing that adds a tick, which is what lets a loop like
 // "delay -> AND -> back into the delay" hold steady.
@@ -716,7 +725,8 @@ runEveryTick(hyperSafe("gates", function() {
         var seenStates = new Set([hyperStateKey(state)]);
         hyperLateWindow = 0;   // while settling, only floods from this tick count
 
-        for (var pass = 1; pass <= HYPER_SETTLE_PASSES; pass++) {
+        var maxPasses = hyperSettlePasses();
+        for (var pass = 1; pass <= maxPasses; pass++) {
             hyperRefloodGates(gates, dirs, state);
             var next = hyperEvaluateGates(gates, types, dirs, state, inputs);
             if (hyperSameStates(next, state)) {
@@ -1009,3 +1019,33 @@ runEveryTick(hyperSafe("clear", function() {
     }
     hyperFloodedList = keep;
 }));
+
+// ---------------------------------------------------------------
+// Settings menu: "Logic Simulation Depth"
+// Uses the betterSettings.js mod (the same API zoom.js uses). If that mod isn't
+// enabled this does nothing and the default (HYPER_SETTLE_PASSES) is used.
+// ---------------------------------------------------------------
+if (typeof dependOn === "function") {
+    dependOn("betterSettings.js", function() {
+        try {
+            var validator = function() { return true; };   // the value is clamped when it is read
+
+            hyperDepthSetting = new Setting(
+                "Logic Simulation Depth",
+                "hypertech_logic_depth",
+                settingType.NUMBER,
+                false,
+                HYPER_SETTLE_PASSES,
+                "How many times per tick the logic gates may update, so how many gates in a row a signal can pass through in a single tick (1 to 64). 1 = one tick per gate; higher settles longer chains and loops faster but costs more on big circuits.",
+                validator
+            );
+
+            var tab = new SettingsTab("electronicPlus.js");
+            tab.registerSettings("Logic", hyperDepthSetting);
+            settingsManager.registerTab(tab);
+        } catch (err) {
+            hyperDepthSetting = null;
+            console.warn("electronicPlus: could not add the Logic Simulation Depth setting:", err);
+        }
+    }, true);
+}
