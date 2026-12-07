@@ -1,38 +1,31 @@
 
 var expandCanvasButton = document.createElement("button");
 
-expandCanvasButton.textContent = "ResizeCanvas";
+expandCanvasButton.textContent = "Expand Canvas";
 
 expandCanvasButton.onclick = function() {
-    promptInput("New world width (cells):", (newWidth) => {
-        newWidth = Number(newWidth);
+    promptInput("Canvas expansion scale:", (scale) => {
+        scale = Number(scale);
 
-        if (!Number.isInteger(newWidth) || newWidth <= 0) {
-            promptText("Invalid width!");
+        if (!Number.isFinite(scale) || scale <= 1) {
+            promptText("Scale must be greater than 1!");
             return;
         }
 
-        promptInput("New world height (cells):", (newHeight) => {
-            newHeight = Number(newHeight);
+        let canvas = document.getElementById("game");
 
-            if (!Number.isInteger(newHeight) || newHeight <= 0) {
-                promptText("Invalid height!");
-                return;
-            }
+        let newWidth = Math.round(canvas.width * scale);
+        let newHeight = Math.round(canvas.height * scale);
 
-            // Keep the current pixel size
-            let currentPixelSize = pixelSize;
+        // Keep the existing pixel size
+        resizeCanvas(
+            newHeight,
+            newWidth,
+            pixelSize,
+            true
+        );
 
-            // Convert simulation dimensions into canvas dimensions.
-            resizeCanvas(
-                (newHeight + 1) * currentPixelSize,
-                (newWidth + 1) * currentPixelSize,
-                currentPixelSize,
-                true
-            );
-
-        }, "ResizeCanvas");
-    }, "ResizeCanvas");
+    }, "Expand Canvas");
 };
 
 window.addEventListener("load", function() {
