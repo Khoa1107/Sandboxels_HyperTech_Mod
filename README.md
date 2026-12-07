@@ -1,8 +1,9 @@
-# HyperTech
+# Sandboxels HyperTech Mod
 
 ![Thumbnail](images/image.png)
 
 A rework and extension of Sandboxels' vanilla electricity system, designed to make building electrical circuits easier and more accessible.
+Enter this URL into the mod list to use: [https://cdn.jsdelivr.net/gh/Khoa1107/Sandboxels_HyperTech_Mod@2d68afcfc506fc2ec8441cb00a9ecd0eacc9f356/HyperTech.js](https://cdn.jsdelivr.net/gh/Khoa1107/Sandboxels_HyperTech_Mod@2d68afcfc506fc2ec8441cb00a9ecd0eacc9f356/HyperTech.js)
 
 ## Overview
 
@@ -42,7 +43,7 @@ This mod is designed as an extension of Sandboxels' vanilla electricity system. 
 
 ## Credits
 
-- **Sandboxels** – Original game and vanilla electricity system.
-- **LogicGates.js** – Inspiration for introducing logic gates into Sandboxels.
+- **Sandboxels** – The Original game. [Play it here](https://sandboxels.r74n.com/)
+- **LogicGates.js** – Made by nousernamefound! Inspiration for introducing logic gates into Sandboxels. Check it out in the game's official [mod list](https://mods.r74n.com/mod-list)
 
 ---
