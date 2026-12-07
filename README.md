@@ -1,5 +1,7 @@
 # HyperTech
 
+![Thumbnail](images/image.png)
+
 A rework and extension of Sandboxels' vanilla electricity system, designed to make building electrical circuits easier and more accessible.
 
 ## Overview
@@ -12,7 +14,10 @@ While logic gates are 100% possible in vanilla sandboxels, the mod introduces ba
 
 ## Features
 
-- **SuperCharged Network** – ![Remove inconsistancy in charge timing, better simulate electricity](images/image1.png)
+- **SuperCharged Network** - Remove inconsistancy in charge timing, better simulate electricity:
+
+   ![Remove inconsistancy in charge timing, better simulate electricity](images/image1.png)
+  
 - **Logic Gates** – Adds basic logic gates, allowing players to construct digital logic circuits directly in Sandboxels.
 - **Wire Variants** – Introduces different wire types to make connecting components and organizing circuits easier.
 - **Circuit Building** – Makes constructing and experimenting with electrical circuits more convenient.
@@ -20,11 +25,16 @@ While logic gates are 100% possible in vanilla sandboxels, the mod introduces ba
 
 ## Logic Gates
 
-This mod supports logic gates with built-in **3 inputs** and **1 output**. Each gate outputs a super-charged signal to the pixel adjacent to the gate in the direction specified in the editor
+This mod supports logic gates with built-in **3 inputs** and **1 output**. Each gate outputs a super-charged signal to the pixel adjacent to the gate in the direction specified in the editor:
+
+![Image of rotating logic gates](images/image2.png)
+![Image of how logic gates work](images/image3.png)
 
 ## Wire Variants
 
 Additional wire variants provide more flexibility when building circuits, making it easier to **connect crossed passed that usually requires transcievers in LogicGates.js.
+
+![Image of some types of wire connection](images/image4.png)
 
 ## Compatibility
 
