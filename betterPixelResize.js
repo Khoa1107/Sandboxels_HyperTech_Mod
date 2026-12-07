@@ -1,44 +1,41 @@
 
-// betterPixelResize.js
+var expandCanvasButton = document.createElement("button");
 
-var pixelResizeButton = document.createElement("button");
+expandCanvasButton.textContent = "ResizeCanvas";
 
-pixelResizeButton.textContent = "Resize";
+expandCanvasButton.onclick = function() {
+    promptInput("New world width (cells):", (newWidth) => {
+        newWidth = Number(newWidth);
 
-pixelResizeButton.onclick = function() {
-    let canvas = document.getElementById("game");
-
-    let canvas_width = canvas.width;
-    let canvas_height = canvas.height;
-
-    promptInput("How big should pixels be?", (pixelSizeNeeded) => {
-        let size = Number(pixelSizeNeeded);
-
-        if (!Number.isFinite(size) || size <= 0) {
-            promptText("Number is invalid!");
+        if (!Number.isInteger(newWidth) || newWidth <= 0) {
+            promptText("Invalid width!");
             return;
         }
 
-        resizeCanvas(
-            canvas_height,
-            canvas_width,
-            size,
-            true
-        );
-        canvas.style.imageRendering = "pixelated";
-        canvas.style.imageRendering = "crisp-edges";
+        promptInput("New world height (cells):", (newHeight) => {
+            newHeight = Number(newHeight);
 
-        // Disable smoothing after resizing
-        let ctx = canvas.getContext("2d");
-        ctx.imageSmoothingEnabled = false;
+            if (!Number.isInteger(newHeight) || newHeight <= 0) {
+                promptText("Invalid height!");
+                return;
+            }
 
-    }, "Pixel Size");
+            // Keep the current pixel size
+            let currentPixelSize = pixelSize;
+
+            // Convert simulation dimensions into canvas dimensions.
+            resizeCanvas(
+                (newHeight + 1) * currentPixelSize,
+                (newWidth + 1) * currentPixelSize,
+                currentPixelSize,
+                true
+            );
+
+        }, "ResizeCanvas");
+    }, "ResizeCanvas");
 };
 
 window.addEventListener("load", function() {
-    let controls = document.getElementById("toolControls");
-
-    if (controls) {
-        controls.appendChild(pixelResizeButton);
-    }
+    document.getElementById("toolControls")
+        .appendChild(expandCanvasButton);
 });
